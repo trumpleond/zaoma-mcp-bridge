@@ -66,10 +66,10 @@ impl McpServerController {
         *self.status.lock().unwrap() = McpStatus::Stopped;
     }
 
-    pub fn start(&self, data_dir: PathBuf, shared_cfg: Arc<RwLock<AppConfig>>) -> Result<(), String> {
+    pub fn start(&self, data_dir: PathBuf, shared_cfg: Arc<RwLock<AppConfig>>, term_fn: Arc<dyn Fn(&str) + Send + Sync>) -> Result<(), String> {
         self.stop();
         let cfg = shared_cfg.read().unwrap().clone();
-        let root_canon = validate_project_directory(&cfg.project_dir, &data_dir)?;
+        let root_canon = validate_project_directory(&cfg.project_dir, &data_dir, cfg.relax_directory_limits)?;
         let public_base_url = cfg.public_url.trim().trim_end_matches('/').to_string();
         let port = cfg.port;
 
@@ -95,6 +95,7 @@ impl McpServerController {
             public_base_url.clone(),
             Arc::clone(&shared_cfg),
             Arc::clone(&self.log_fn),
+            term_fn,
         ));
 
         let combined = Arc::new(CombinedState { oauth: Arc::clone(&oauth), tools: Arc::clone(&tools) });
@@ -311,11 +312,11 @@ mod tests {
             crate::sandbox::strip_win_prefix(&fs::canonicalize(&proj).unwrap()),
             "https://mcp.example.com".into(),
             cfg.clone(),
+            logger.clone(),
             logger,
         );
-
         let list = engine.list_tool_definitions();
-        assert_eq!(list.len(), 16);
+        assert_eq!(list.len(), 23);
 
         // Traversal blocked
         let trav = engine.call_tool("read_project_file", &json!({ "filePath": "../secret.txt" }));
@@ -336,7 +337,7 @@ mod tests {
 
         // Disable tool works dynamically
         cfg.write().unwrap().disabled_tools.insert("delete_project_file".into());
-        assert_eq!(engine.list_tool_definitions().len(), 15);
+        assert_eq!(engine.list_tool_definitions().len(), 22);
         let del = engine.call_tool("delete_project_file", &json!({ "filePath": "dy.py" }));
         assert_eq!(del.get("isError").and_then(Value::as_bool), Some(true));
 

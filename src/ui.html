@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Gemini MCP Desktop</title>
+<title>ZaoMa MCP Bridge</title>
 <style>
   :root {
     --bg-app: #f5f6fa;
@@ -109,7 +109,7 @@
     flex-shrink: 0;
   }
 
-  .brand-title { font-size: 15px; font-weight: 700; letter-spacing: -0.2px; }
+  .brand-title { font-size: 14.5px; font-weight: 700; letter-spacing: -0.2px; white-space: nowrap; }
   .brand-badge {
     margin-left: auto;
     font-size: 11px;
@@ -118,6 +118,8 @@
     border-radius: 999px;
     background: var(--green-soft);
     color: var(--green);
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   /* 2x2 Metric Tiles (KeyVault style) */
@@ -245,21 +247,43 @@
     justify-content: space-between;
     margin-bottom: 10px;
   }
-  .card-title { font-size: 13.5px; font-weight: 700; }
+  .card-title { font-size: 14px; font-weight: 700; }
 
   .ios-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    padding: 9px 0;
+    gap: 14px;
+    padding: 10px 0;
     border-bottom: 1px solid var(--divider);
   }
   .ios-row:last-child { border-bottom: none; padding-bottom: 2px; }
   .ios-row:first-child { padding-top: 2px; }
 
+  .setting-title { font-size: 13.5px; font-weight: 600; color: var(--text-primary); line-height: 1.38; }
+  .setting-desc { font-size: 12px; color: var(--text-secondary); margin-top: 2px; line-height: 1.42; }
+
   .row-label { font-size: 12px; color: var(--text-secondary); margin-bottom: 2px; }
   .row-value { font-family: var(--font-mono); font-size: 12.5px; color: var(--text-primary); word-break: break-all; }
+
+  .tool-meta {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    flex: 1;
+  }
+  .tool-desc { font-size: 13px; font-weight: 600; color: var(--text-primary); line-height: 1.35; }
+  .tool-code {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    padding: 2px 7px;
+    border-radius: 6px;
+    white-space: nowrap;
+  }
 
   /* Buttons */
   .btn {
@@ -344,6 +368,7 @@
   /* Segmented Control (KeyVault style) */
   .segmented {
     display: inline-flex;
+    flex-wrap: wrap;
     background: var(--bg-pill);
     padding: 3px;
     border-radius: 10px;
@@ -356,10 +381,11 @@
     font-family: var(--font-sans);
     font-size: 12px;
     font-weight: 600;
-    padding: 5px 11px;
+    padding: 5px 10px;
     border-radius: 7.5px;
     cursor: pointer;
     transition: all 0.14s ease;
+    white-space: nowrap;
   }
   .seg-btn.active {
     background: var(--bg-card);
@@ -374,11 +400,82 @@
     padding: 2px 8px;
     border-radius: 999px;
     flex-shrink: 0;
+    white-space: nowrap;
   }
   .pill-read { background: var(--green-soft); color: var(--green); }
   .pill-write { background: var(--orange-soft); color: var(--orange); }
   .pill-danger { background: var(--red-soft); color: var(--red); }
+  .pill-term { background: rgba(139, 92, 246, 0.14); color: #8b5cf6; }
+  .pill-sys { background: rgba(14, 165, 233, 0.14); color: #0284c7; }
+  html.dark .pill-term { color: #a78bfa; }
+  html.dark .pill-sys { color: #38bdf8; }
   .pill-info { background: var(--blue-soft); color: var(--blue); }
+
+  /* Terminal window */
+  .term-shell {
+    background: #0b1120;
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    border-radius: 14px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    height: calc(100vh - 118px);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+  }
+  .term-topbar {
+    background: #131c31;
+    padding: 9px 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .term-dots { display: flex; gap: 6px; }
+  .term-dot { width: 10px; height: 10px; border-radius: 50%; }
+  .term-title { font-size: 12px; font-weight: 600; color: #cbd5e1; font-family: var(--font-mono); }
+  .term-body {
+    flex: 1;
+    margin: 0;
+    padding: 14px 16px;
+    overflow-y: auto;
+    color: #e2e8f0;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-all;
+    user-select: text;
+  }
+  .term-inputbar {
+    background: #111827;
+    padding: 10px 12px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .term-select {
+    background: #1e293b;
+    color: #e2e8f0;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 8px;
+    padding: 7px 9px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    outline: none;
+  }
+  .term-inp {
+    flex: 1;
+    background: #0f172a;
+    color: #f8fafc;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 8px;
+    padding: 7px 11px;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    outline: none;
+  }
+  .term-inp:focus { border-color: #38bdf8; }
 
   /* Chips */
   .chip-wrap { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
@@ -423,7 +520,7 @@
       <div class="brand-icon">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
       </div>
-      <div class="brand-title">MCP Bridge</div>
+      <div class="brand-title">ZaoMa MCP</div>
       <span class="brand-badge">OAuth 2.1</span>
     </div>
 
@@ -484,6 +581,10 @@
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
         <span>安全与工具权限</span>
       </div>
+      <div class="nav-item" data-tab="term" onclick="switchTab('term')">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m7 10 3 3-3 3"/><line x1="12" y1="16" x2="17" y2="16"/></svg>
+        <span>实时终端</span>
+      </div>
       <div class="nav-item" data-tab="logs" onclick="switchTab('logs')">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
         <span>实时运行日志</span>
@@ -517,11 +618,12 @@
             <span id="mcp-port-pill" class="pill pill-info">127.0.0.1:8787</span>
           </div>
           <div class="input-row">
-            <input id="inp-project-dir" class="input mono" readonly placeholder="请选择本地项目目录..." />
+            <input id="inp-project-dir" class="input mono" placeholder="请选择或直接输入本地项目目录..." onkeydown="if(event.key==='Enter')applyProjectDir()" />
+            <button class="btn btn-soft" style="flex-shrink:0" onclick="applyProjectDir()">应用</button>
             <button class="btn btn-primary" style="flex-shrink:0" onclick="sendAction('pick_project')">选择 / 切换</button>
           </div>
-          <div style="font-size:11.5px;color:var(--text-secondary);margin-top:8px;">
-            切换目录后自动无感热重启 MCP，无需在 Gemini / Claude 网页端重新授权绑定。
+          <div style="font-size:12px;color:var(--text-secondary);margin-top:8px;">
+            切换目录后自动无感热重启 MCP，无需在 Gemini / Claude / ChatGPT 网页端重新授权绑定。
           </div>
         </div>
 
@@ -634,38 +736,55 @@
         <div class="card">
           <div class="ios-row">
             <div>
-              <div style="font-size:13.5px;font-weight:600">关闭窗口时最小化到系统托盘</div>
-              <div class="row-label">点右上角 × 不退出程序，点击托盘图标可随时呼出</div>
+              <div class="setting-title">关闭窗口时最小化到系统托盘</div>
+              <div class="setting-desc">点右上角 × 不退出程序，点击托盘图标可随时呼出</div>
             </div>
             <div id="sw-min-tray" class="switch" onclick="toggleBool('min_tray')"></div>
           </div>
           <div class="ios-row">
             <div>
-              <div style="font-size:13.5px;font-weight:600">放行项目根及非隐藏子目录纯文本写入</div>
-              <div class="row-label">允许直接修改根目录代码文件（依然拦截 .env/.git 与二进制）</div>
+              <div class="setting-title">放行项目根及非隐藏子目录纯文本写入</div>
+              <div class="setting-desc">允许直接修改根目录代码文件（拦截二进制写入）</div>
             </div>
             <div id="sw-allow-root" class="switch" onclick="toggleBool('allow_root')"></div>
           </div>
           <div class="ios-row">
             <div>
-              <div style="font-size:13.5px;font-weight:600">自动停服时长（分钟，0 为关闭定时）</div>
-              <div class="row-label">超时自动停止 MCP 与隧道，防止长期无人看管暴露</div>
+              <div class="setting-title">放宽目录访问限制（类 SSH 跨路径模式）</div>
+              <div class="setting-desc">开启后允许绑定任意盘符/用户主目录，并允许文件工具与终端跨路径访问绝对地址</div>
             </div>
-            <input id="f-auto-stop" type="number" min="0" max="1440" class="input mono" style="width:92px;text-align:center" onchange="saveAutoStop()" />
+            <div id="sw-relax-dir" class="switch" onclick="toggleBool('relax_dir')"></div>
+          </div>
+          <div class="ios-row">
+            <div>
+              <div class="setting-title">允许读写隐藏文件（.env / .gitignore 等）</div>
+              <div class="setting-desc">开启后允许读写点号开头配置文件（始终保护 .git 内部仓库数据）</div>
+            </div>
+            <div id="sw-allow-hidden" class="switch" onclick="toggleBool('allow_hidden')"></div>
+          </div>
+          <div class="ios-row">
+            <div>
+              <div class="setting-title">自动停服时长（分钟，0 为关闭定时）</div>
+              <div class="setting-desc">超时自动停止 MCP 与隧道，防止长期无人看管暴露</div>
+            </div>
+            <input id="f-auto-stop" type="number" min="0" max="1440" class="input mono" style="width:92px;text-align:center;flex-shrink:0" onchange="saveAutoStop()" />
           </div>
         </div>
 
         <div class="card">
-          <div class="card-header">
+          <div class="card-header" style="flex-wrap:wrap;gap:8px;">
             <div class="segmented" id="tool-filter-seg">
               <button class="seg-btn active" onclick="setToolFilter('all', this)">全部</button>
               <button class="seg-btn" onclick="setToolFilter('只读', this)">只读</button>
               <button class="seg-btn" onclick="setToolFilter('写入', this)">写入</button>
+              <button class="seg-btn" onclick="setToolFilter('终端', this)">终端/SSH</button>
+              <button class="seg-btn" onclick="setToolFilter('系统', this)">系统/截图</button>
               <button class="seg-btn" onclick="setToolFilter('高危', this)">高危</button>
               <button class="seg-btn" onclick="setToolFilter('互通', this)">互通</button>
             </div>
             <div style="display:flex;gap:6px;">
               <button class="btn btn-ghost btn-sm" onclick="sendAction('set_tools_preset', {preset:'all'})">全部开启</button>
+              <button class="btn btn-ghost btn-sm" onclick="sendAction('set_tools_preset', {preset:'safe'})">代码安全</button>
               <button class="btn btn-ghost btn-sm" onclick="sendAction('set_tools_preset', {preset:'readonly'})">仅只读</button>
             </div>
           </div>
@@ -684,7 +803,31 @@
         </div>
       </section>
 
-      <!-- Tab 4: Logs -->
+      <!-- Tab 4: Live Terminal -->
+      <section id="tab-term" class="hidden">
+        <div class="term-shell">
+          <div class="term-topbar">
+            <div class="term-dots">
+              <span class="term-dot" style="background:#ef4444"></span>
+              <span class="term-dot" style="background:#f59e0b"></span>
+              <span class="term-dot" style="background:#10b981"></span>
+            </div>
+            <div class="term-title">SSH / Shell 实时回显（UTF-8 / GBK 自动转码）</div>
+            <button class="btn btn-ghost btn-sm" style="margin-left:auto;background:#1e293b;color:#cbd5e1;border-color:rgba(255,255,255,.12)" onclick="sendAction('clear_term')">清空终端</button>
+          </div>
+          <pre id="term-box" class="term-body"></pre>
+          <div class="term-inputbar">
+            <select id="term-shell" class="term-select">
+              <option value="powershell">PowerShell</option>
+              <option value="cmd">CMD</option>
+            </select>
+            <input id="term-cmd" class="term-inp" placeholder="输入本地命令调试回车执行（如 dir / ipconfig / py --version / ssh ...）" onkeydown="if(event.key==='Enter')runTermCmd()" />
+            <button class="btn btn-primary btn-sm" onclick="runTermCmd()">执行</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 5: Logs -->
       <section id="tab-logs" class="hidden">
         <div style="display:flex;justify-content:flex-end;margin-bottom:10px;">
           <button class="btn btn-ghost btn-sm" onclick="sendAction('clear_logs')">清空日志</button>
@@ -702,9 +845,10 @@ let maskSecrets = true;
 let dirtyTunnelFields = false;
 
 const TAB_META = {
-  overview: ['概览与连接', '适用 Gemini / Claude / ChatGPT 等所有远程 MCP 客户端'],
-  tunnel: ['frpc 内网穿透', '内置静默管理 frpc.exe，直连甲骨文服务端'],
-  security: ['安全与工具权限', '动态开关 16 个工具、白名单后缀与自动停服策略'],
+  overview: ['概览与连接', '适用 Gemini / Claude / ChatGPT / Cursor 等所有远程 MCP 客户端'],
+  tunnel: ['frpc 内网穿透', '内置静默管理 frpc.exe，直连自定义 VPS 服务端'],
+  security: ['安全与工具权限', '动态开关全部工具、目录沙箱策略、SSH 终端与截图权限'],
+  term: ['实时终端', '实时回显远端 AI 执行的 Shell / SSH 命令与编码自动兼容结果'],
   logs: ['实时运行日志', '同步记录 MCP 工具调用、OAuth 授权与 frpc 隧道状态']
 };
 
@@ -732,7 +876,7 @@ function switchTab(tab) {
   document.querySelectorAll('.nav-item').forEach(el => {
     el.classList.toggle('active', el.dataset.tab === tab);
   });
-  ['overview', 'tunnel', 'security', 'logs'].forEach(t => {
+  ['overview', 'tunnel', 'security', 'term', 'logs'].forEach(t => {
     document.getElementById('tab-' + t).classList.toggle('hidden', t !== tab);
   });
   document.getElementById('header-title').textContent = TAB_META[tab][0];
@@ -741,6 +885,24 @@ function switchTab(tab) {
     const box = document.getElementById('log-box');
     box.scrollTop = box.scrollHeight;
   }
+  if (tab === 'term') {
+    const tbox = document.getElementById('term-box');
+    tbox.scrollTop = tbox.scrollHeight;
+  }
+}
+
+function applyProjectDir() {
+  const path = document.getElementById('inp-project-dir').value.trim();
+  if (path) sendAction('set_project_dir', { path });
+}
+
+function runTermCmd() {
+  const inp = document.getElementById('term-cmd');
+  const cmd = inp.value.trim();
+  if (!cmd) return;
+  const shell = document.getElementById('term-shell').value;
+  sendAction('run_term_cmd', { command: cmd, shell });
+  inp.value = '';
 }
 
 function toggleTheme() {
@@ -780,6 +942,8 @@ function toggleBool(key) {
   if (key === 'frpc_auto') cfg.frpc.auto_start_with_mcp = !cfg.frpc.auto_start_with_mcp;
   if (key === 'min_tray') cfg.minimize_to_tray_on_close = !cfg.minimize_to_tray_on_close;
   if (key === 'allow_root') cfg.allow_all_non_hidden_text_files = !cfg.allow_all_non_hidden_text_files;
+  if (key === 'relax_dir') cfg.relax_directory_limits = !cfg.relax_directory_limits;
+  if (key === 'allow_hidden') cfg.allow_hidden_files = !cfg.allow_hidden_files;
   sendAction('save_config', { config: cfg });
 }
 
@@ -853,7 +1017,9 @@ function renderToolsList() {
   const pillClass = cat => {
     if (cat === '只读') return 'pill-read';
     if (cat === '高危') return 'pill-danger';
-    if (cat === '写入' || cat === '协作') return 'pill-write';
+    if (cat === '终端') return 'pill-term';
+    if (cat === '系统') return 'pill-sys';
+    if (cat === '写入' || cat === '协作' || cat === '质检') return 'pill-write';
     return 'pill-info';
   };
   const items = state.allTools.filter(t => {
@@ -865,10 +1031,10 @@ function renderToolsList() {
     const on = !disabled.has(t.name);
     return `
       <div class="ios-row">
-        <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+        <div class="tool-meta">
           <span class="pill ${pillClass(t.cat)}">${t.cat}</span>
-          <span style="font-size:13px;font-weight:500">${t.desc}</span>
-          <code style="font-family:var(--font-mono);font-size:11.5px;color:var(--text-secondary)">${t.name}</code>
+          <span class="tool-desc">${t.desc}</span>
+          <code class="tool-code">${t.name}</code>
         </div>
         <div class="switch ${on ? 'on' : ''}" onclick="toggleTool('${t.name}', ${on})"></div>
       </div>`;
@@ -909,7 +1075,10 @@ window.__onRustState = function(next) {
   }
 
   document.getElementById('mcp-port-pill').textContent = `127.0.0.1:${state.config.port}`;
-  document.getElementById('inp-project-dir').value = state.config.project_dir || '';
+  const projInp = document.getElementById('inp-project-dir');
+  if (document.activeElement !== projInp) {
+    projInp.value = state.config.project_dir || '';
+  }
   renderCredentials();
 
   // Tunnel tab
@@ -933,6 +1102,8 @@ window.__onRustState = function(next) {
   // Security tab
   document.getElementById('sw-min-tray').classList.toggle('on', state.config.minimize_to_tray_on_close);
   document.getElementById('sw-allow-root').classList.toggle('on', state.config.allow_all_non_hidden_text_files);
+  document.getElementById('sw-relax-dir').classList.toggle('on', !!state.config.relax_directory_limits);
+  document.getElementById('sw-allow-hidden').classList.toggle('on', !!state.config.allow_hidden_files);
   if (document.activeElement !== document.getElementById('f-auto-stop')) {
     document.getElementById('f-auto-stop').value = state.config.auto_stop_minutes;
   }
@@ -942,7 +1113,12 @@ window.__onRustState = function(next) {
     .map(ext => `<span class="chip">${ext}<span class="chip-x" onclick="removeExt('${ext}')">×</span></span>`)
     .join('');
 
-  // Logs
+  // Terminal & Logs
+  const termBox = document.getElementById('term-box');
+  const nearTermBottom = termBox.scrollHeight - termBox.scrollTop - termBox.clientHeight < 40;
+  termBox.textContent = state.termText || '等待远端 AI 执行 Shell / SSH / 后台进程命令（也可直接在下方输入本地命令测试编码与执行）...';
+  if (nearTermBottom) termBox.scrollTop = termBox.scrollHeight;
+
   const logBox = document.getElementById('log-box');
   const nearBottom = logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 40;
   logBox.textContent = state.logsText || '(暂无运行日志)';

@@ -42,6 +42,12 @@ struct IpcMessage {
     preset: Option<String>,
     #[serde(default)]
     text: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    shell: Option<String>,
 }
 
 struct AppController {
@@ -51,6 +57,8 @@ struct AppController {
     mcp: McpServerController,
     frpc: FrpcManager,
     logs: Arc<Mutex<VecDeque<String>>>,
+    term_logs: Arc<Mutex<VecDeque<String>>>,
+    term_fn: Arc<dyn Fn(&str) + Send + Sync>,
 
     auto_stop_deadline: Option<Instant>,
     next_remind_at: Option<Instant>,
@@ -67,9 +75,10 @@ impl AppController {
         let credentials = load_or_create_credentials(&data_dir);
         let shared_cfg = Arc::new(RwLock::new(cfg.clone()));
         let logs: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::with_capacity(250)));
+        let term_logs: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::with_capacity(120)));
 
         let logs_ref = Arc::clone(&logs);
-        let proxy_log = proxy;
+        let proxy_log = proxy.clone();
         let log_fn: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |msg: &str| {
             let now = chrono::Local::now().format("%H:%M:%S");
             {
@@ -82,6 +91,19 @@ impl AppController {
             let _ = proxy_log.send_event(AppEvent::Tick);
         });
 
+        let term_ref = Arc::clone(&term_logs);
+        let proxy_term = proxy;
+        let term_fn: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |block: &str| {
+            {
+                let mut q = term_ref.lock().unwrap();
+                q.push_back(block.to_string());
+                while q.len() > 120 {
+                    q.pop_front();
+                }
+            }
+            let _ = proxy_term.send_event(AppEvent::Tick);
+        });
+
         let mcp = McpServerController::new(Arc::clone(&log_fn)).expect("Tokio runtime init failed");
         let frpc = FrpcManager::new(log_fn);
 
@@ -92,6 +114,8 @@ impl AppController {
             mcp,
             frpc,
             logs,
+            term_logs,
+            term_fn,
             auto_stop_deadline: None,
             next_remind_at: None,
             toast_msg: None,
@@ -146,7 +170,7 @@ impl AppController {
 
     fn start_all(&mut self) {
         let cfg = self.shared_cfg.read().unwrap().clone();
-        match self.mcp.start(self.data_dir.clone(), Arc::clone(&self.shared_cfg)) {
+        match self.mcp.start(self.data_dir.clone(), Arc::clone(&self.shared_cfg), Arc::clone(&self.term_fn)) {
             Ok(()) => {
                 self.reset_timers();
                 if cfg.frpc.enabled && cfg.frpc.auto_start_with_mcp {
@@ -182,24 +206,29 @@ impl AppController {
         }
         if let Some(folder) = dlg.pick_folder() {
             let dir_str = folder.to_string_lossy().to_string();
-            match validate_project_directory(&dir_str, &self.data_dir) {
-                Ok(canon) => {
-                    let mut cfg = self.shared_cfg.read().unwrap().clone();
-                    cfg.project_dir = canon.to_string_lossy().to_string();
-                    self.persist_config(cfg);
-                    if matches!(self.mcp.get_status(), McpStatus::Running) {
-                        if let Err(e) = self.mcp.start(self.data_dir.clone(), Arc::clone(&self.shared_cfg)) {
-                            self.set_toast(e, true);
-                        } else {
-                            self.set_toast("已切换项目目录并热重启 MCP", false);
-                        }
+            self.apply_project_dir(&dir_str);
+        }
+    }
+
+    fn apply_project_dir(&mut self, dir_str: &str) {
+        let relax = self.shared_cfg.read().unwrap().relax_directory_limits;
+        match validate_project_directory(dir_str, &self.data_dir, relax) {
+            Ok(canon) => {
+                let mut cfg = self.shared_cfg.read().unwrap().clone();
+                cfg.project_dir = canon.to_string_lossy().to_string();
+                self.persist_config(cfg);
+                if matches!(self.mcp.get_status(), McpStatus::Running) {
+                    if let Err(e) = self.mcp.start(self.data_dir.clone(), Arc::clone(&self.shared_cfg), Arc::clone(&self.term_fn)) {
+                        self.set_toast(e, true);
                     } else {
-                        self.set_toast("已选定项目目录", false);
+                        self.set_toast("已切换项目目录并热重启 MCP", false);
                     }
+                } else {
+                    self.set_toast("已选定项目目录", false);
                 }
-                Err(reason) => {
-                    self.set_toast(reason, true);
-                }
+            }
+            Err(reason) => {
+                self.set_toast(reason, true);
             }
         }
     }
@@ -314,6 +343,11 @@ impl AppController {
             q.iter().cloned().collect::<Vec<_>>().join("\n")
         };
 
+        let term_text = {
+            let q = self.term_logs.lock().unwrap();
+            q.iter().cloned().collect::<Vec<_>>().join("\n")
+        };
+
         let (toast_msg, toast_err) = self
             .toast_msg
             .as_ref()
@@ -333,6 +367,7 @@ impl AppController {
             "enabledToolsCount": enabled_count,
             "allTools": tools_meta,
             "logsText": logs_text,
+            "termText": term_text,
             "toastMsg": toast_msg,
             "toastErr": toast_err,
             "toastSeq": self.toast_seq,
@@ -357,10 +392,10 @@ pub fn run_app(data_dir: PathBuf) {
     let proxy = event_loop.create_proxy();
 
     let window = WindowBuilder::new()
-        .with_title("Gemini MCP Desktop")
+        .with_title("ZaoMa MCP Bridge")
         .with_window_icon(make_window_icon())
-        .with_inner_size(LogicalSize::new(920.0, 640.0))
-        .with_min_inner_size(LogicalSize::new(780.0, 540.0))
+        .with_inner_size(LogicalSize::new(960.0, 670.0))
+        .with_min_inner_size(LogicalSize::new(800.0, 560.0))
         .build(&event_loop)
         .expect("Failed to create window");
 
@@ -396,6 +431,7 @@ pub fn run_app(data_dir: PathBuf) {
 
     let tray = build_tray(&proxy);
     let mut ctrl = AppController::new(data_dir, proxy.clone());
+    let proxy_cmd = proxy.clone();
 
     // 1s background timer thread
     std::thread::spawn(move || loop {
@@ -472,6 +508,12 @@ pub fn run_app(data_dir: PathBuf) {
                             ctrl.pick_project_folder();
                             ctrl.push_state(&webview);
                         }
+                        "set_project_dir" => {
+                            if let Some(p) = msg.path {
+                                ctrl.apply_project_dir(&p);
+                            }
+                            ctrl.push_state(&webview);
+                        }
                         "pick_frpc" => {
                             ctrl.pick_frpc_exe();
                             ctrl.push_state(&webview);
@@ -518,6 +560,15 @@ pub fn run_app(data_dir: PathBuf) {
                             let mut cfg = ctrl.shared_cfg.read().unwrap().clone();
                             match msg.preset.as_deref() {
                                 Some("all") => cfg.disabled_tools.clear(),
+                                Some("safe") => {
+                                    for (name, _, cat) in ALL_TOOLS {
+                                        if matches!(*cat, "终端" | "高危" | "系统") {
+                                            cfg.disabled_tools.insert((*name).to_string());
+                                        } else {
+                                            cfg.disabled_tools.remove(*name);
+                                        }
+                                    }
+                                }
                                 Some("readonly") => {
                                     for (name, _, cat) in ALL_TOOLS {
                                         if *cat != "只读" {
@@ -532,6 +583,53 @@ pub fn run_app(data_dir: PathBuf) {
                             ctrl.persist_config(cfg);
                             ctrl.set_toast("工具权限已更新", false);
                             ctrl.push_state(&webview);
+                        }
+                        "clear_term" => {
+                            ctrl.term_logs.lock().unwrap().clear();
+                            ctrl.push_state(&webview);
+                        }
+                        "run_term_cmd" => {
+                            if let Some(cmd_text) = msg.command.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                                let shell = msg.shell.unwrap_or_else(|| "powershell".into());
+                                let proj = ctrl.shared_cfg.read().unwrap().project_dir.clone();
+                                let cwd = if !proj.is_empty() && std::path::Path::new(&proj).is_dir() {
+                                    PathBuf::from(proj)
+                                } else {
+                                    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+                                };
+                                let term_fn = Arc::clone(&ctrl.term_fn);
+                                let px = proxy_cmd.clone();
+                                std::thread::spawn(move || {
+                                    let started = Instant::now();
+                                    let res = crate::tools::execute_shell_sync(
+                                        &shell,
+                                        &cmd_text,
+                                        &cwd,
+                                        Duration::from_secs(30),
+                                    );
+                                    let ms = started.elapsed().as_millis();
+                                    let ts = chrono::Local::now().format("%H:%M:%S");
+                                    let block = match res {
+                                        Ok((code, _, out, err)) => {
+                                            let mut s = format!("[{ts}] [本地调试:{shell}] {}\n$ {cmd_text}\n[exit: {code} | {ms} ms]\n", cwd.display());
+                                            if !out.trim().is_empty() {
+                                                s.push_str(out.trim_end());
+                                                s.push('\n');
+                                            }
+                                            if !err.trim().is_empty() {
+                                                s.push_str("[stderr]\n");
+                                                s.push_str(err.trim_end());
+                                                s.push('\n');
+                                            }
+                                            s.push_str("────────────────────────────────────────");
+                                            s
+                                        }
+                                        Err(e) => format!("[{ts}] [本地调试:{shell}] 失败: {e}\n────────────────────────────────────────"),
+                                    };
+                                    term_fn(&block);
+                                    let _ = px.send_event(AppEvent::Tick);
+                                });
+                            }
                         }
                         "copy" => {
                             if let Some(t) = msg.text {
@@ -604,7 +702,7 @@ fn build_tray(proxy: &EventLoopProxy<AppEvent>) -> Option<TrayIcon> {
     })));
 
     TrayIconBuilder::new()
-        .with_tooltip("Gemini MCP Desktop")
+        .with_tooltip("ZaoMa MCP Bridge")
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .with_icon(make_tray_icon((142, 142, 147)))

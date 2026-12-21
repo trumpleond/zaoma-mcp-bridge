@@ -45,7 +45,7 @@ jobs:
           $frpVersion = "0.72.1"
           $frpZip = "$env:RUNNER_TEMP\frp.zip"
           $frpExtract = "$env:RUNNER_TEMP\frp_extract"
-          $stage = "$env:RUNNER_TEMP\gemini-mcp-desktop-$tag"
+          $stage = "$env:RUNNER_TEMP\zaoma-mcp-bridge-$tag"
           New-Item -ItemType Directory -Force -Path "$stage\frps" | Out-Null
 
           Invoke-WebRequest -Uri "https://github.com/fatedier/frp/releases/download/v$frpVersion/frp_${frpVersion}_windows_amd64.zip" -OutFile $frpZip
@@ -53,21 +53,21 @@ jobs:
           $frpcBin = Get-ChildItem -Path $frpExtract -Recurse -Filter "frpc.exe" | Select-Object -First 1
           if (-not $frpcBin) { throw "frpc.exe not found in archive" }
 
-          Copy-Item "target\release\gemini-mcp-desktop.exe" "$stage\gemini-mcp-desktop.exe" -Force
+          Copy-Item "target\release\zaoma-mcp-bridge.exe" "$stage\zaoma-mcp-bridge.exe" -Force
           Copy-Item $frpcBin.FullName "$stage\frps\frpc.exe" -Force
           Copy-Item "frps\*.toml", "frps\*.yaml", "frps\Caddyfile" "$stage\frps\" -Force
           Copy-Item "README.md" "$stage\README.md" -Force
 
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
-          Copy-Item "target\release\gemini-mcp-desktop.exe" "dist\gemini-mcp-desktop.exe" -Force
-          Compress-Archive -Path "$stage\*" -DestinationPath "dist\gemini-mcp-desktop-$tag-windows-x86_64.zip" -Force
-          Compress-Archive -Path "$stage\*" -DestinationPath "dist\gemini-mcp-desktop-windows-x86_64.zip" -Force
+          Copy-Item "target\release\zaoma-mcp-bridge.exe" "dist\zaoma-mcp-bridge.exe" -Force
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\zaoma-mcp-bridge-$tag-windows-x86_64.zip" -Force
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\zaoma-mcp-bridge-windows-x86_64.zip" -Force
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
-            dist/gemini-mcp-desktop-${{ github.ref_name }}-windows-x86_64.zip
-            dist/gemini-mcp-desktop-windows-x86_64.zip
-            dist/gemini-mcp-desktop.exe
+            dist/zaoma-mcp-bridge-${{ github.ref_name }}-windows-x86_64.zip
+            dist/zaoma-mcp-bridge-windows-x86_64.zip
+            dist/zaoma-mcp-bridge.exe

@@ -15,10 +15,17 @@ pub const ALL_TOOLS: &[(&str, &str, &str)] = &[
     ("write_task_note", "写入 GEMINI_TASK.md", "协作"),
     ("patch_project_file", "局部精确改代码", "写入"),
     ("write_project_file", "新建/小文件覆写", "写入"),
+    ("run_build_check", "运行固定质检脚本", "质检"),
+    ("run_shell_command", "执行本地终端命令 (类 SSH)", "终端"),
+    ("manage_background_process", "后台进程与日志管理", "终端"),
+    ("ssh_exec", "远程 SSH 执行 Linux 命令", "终端"),
+    ("get_system_info", "系统信息 / 进程 / 端口检查", "系统"),
+    ("clipboard_rw", "读写 Windows 系统剪贴板", "系统"),
+    ("capture_screen", "截取桌面屏幕并返回预览", "系统"),
+    ("http_request", "本地 / 内网 HTTP 调试请求", "系统"),
     ("rename_project_file", "重命名/移动文件", "高危"),
     ("delete_project_file", "删除单个文件", "高危"),
     ("git_commit", "执行 Git Commit", "高危"),
-    ("run_build_check", "运行固定质检脚本", "质检"),
     ("create_download_link", "生成限时下载链接", "互通"),
     ("create_upload_link", "生成一次性上传链接", "互通"),
     ("create_preview_link", "生成限时预览链接", "互通"),
@@ -61,7 +68,7 @@ impl Default for FrpcConfig {
             server_addr: "your-server-ip".to_string(),
             server_port: 7000,
             auth_token: "change-me-frps-token".to_string(),
-            proxy_name: "gemini-local-mcp".to_string(),
+            proxy_name: "zaoma-mcp-bridge".to_string(),
             remote_port: 18787,
         }
     }
@@ -77,6 +84,8 @@ pub struct AppConfig {
     pub remind_minutes: u32,
     pub minimize_to_tray_on_close: bool,
     pub allow_all_non_hidden_text_files: bool,
+    pub relax_directory_limits: bool,
+    pub allow_hidden_files: bool,
     pub writable_prefixes: Vec<String>,
     pub writable_extensions: Vec<String>,
     pub disabled_tools: HashSet<String>,
@@ -93,6 +102,8 @@ impl Default for AppConfig {
             remind_minutes: 120,
             minimize_to_tray_on_close: true,
             allow_all_non_hidden_text_files: true,
+            relax_directory_limits: false,
+            allow_hidden_files: false,
             writable_prefixes: vec![
                 "src/", "app/", "lib/", "scripts/", "docs/", "tests/", "test/",
                 "public/", "components/", "pages/", "utils/", "server/", "client/", "api/",
@@ -162,18 +173,21 @@ pub fn resolve_data_dir() -> PathBuf {
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."));
 
-    // If running inside cargo target/debug or target/release, store data next to Cargo.toml or data/
-    let candidate = exe_dir.join("gemini-mcp-data");
-    if fs::create_dir_all(&candidate).is_ok() {
+    let candidate = exe_dir.join("zaoma-mcp-data");
+    let legacy_candidate = exe_dir.join("gemini-mcp-data");
+    if !candidate.exists() && legacy_candidate.is_dir() {
+        let _ = fs::rename(&legacy_candidate, &candidate);
+    }
+    if candidate.is_dir() || fs::create_dir_all(&candidate).is_ok() {
         return candidate;
     }
 
     if let Ok(appdata) = std::env::var("APPDATA") {
-        let fallback = PathBuf::from(appdata).join("GeminiMcpDesktop");
+        let fallback = PathBuf::from(appdata).join("ZaoMaMcpBridge");
         let _ = fs::create_dir_all(&fallback);
         return fallback;
     }
-    PathBuf::from("gemini-mcp-data")
+    PathBuf::from("zaoma-mcp-data")
 }
 
 pub fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<(), String> {

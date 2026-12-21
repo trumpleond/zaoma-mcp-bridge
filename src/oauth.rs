@@ -170,7 +170,7 @@ fn render_login_html(nonce: &str, client_label: &str, project_dir: &str, error_m
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Gemini MCP Desktop 授权登录</title>
+<title>ZaoMa MCP Bridge 授权登录</title>
 <style>
   body {{ margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; background:#090d16; color:#e5e7eb; font-family:system-ui,-apple-system,Segoe UI,sans-serif; padding:20px; box-sizing:border-box; }}
   .card {{ width:100%; max-width:410px; background:#111827; border:1px solid #1f2937; border-radius:16px; padding:28px; box-shadow:0 20px 50px rgba(0,0,0,.55); }}

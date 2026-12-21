@@ -101,7 +101,7 @@ pub fn strip_win_prefix(p: &Path) -> PathBuf {
     }
 }
 
-pub fn validate_project_directory(dir_str: &str, data_dir: &Path) -> Result<PathBuf, String> {
+pub fn validate_project_directory(dir_str: &str, data_dir: &Path, relax_limits: bool) -> Result<PathBuf, String> {
     let trimmed = dir_str.trim();
     if trimmed.is_empty() {
         return Err("目录路径为空".to_string());
@@ -117,17 +117,25 @@ pub fn validate_project_directory(dir_str: &str, data_dir: &Path) -> Result<Path
     let canon = strip_win_prefix(&fs::canonicalize(raw).map_err(|e| format!("路径解析失败：{e}"))?);
     let canon_str = canon.to_string_lossy().trim_end_matches(['\\', '/']).to_string();
 
-    // Reject drive roots (e.g. C:, D:)
-    if canon_str.len() <= 3 && canon_str.ends_with(':') {
-        return Err("禁止选择磁盘根目录".to_string());
-    }
-
-    // Reject overlap with data_dir or exe_dir
+    // Always protect MCP's own credentials/tokens directory
     let data_canon = strip_win_prefix(&fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf()));
     let c_low = canon_str.to_ascii_lowercase();
     let d_low = data_canon.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
-    if c_low == d_low || c_low.starts_with(&(d_low.clone() + "\\")) || d_low.starts_with(&(c_low.clone() + "\\")) {
-        return Err("禁止选择程序数据目录及其子目录/上级目录（防泄露凭据和 Token）".to_string());
+    if c_low == d_low || c_low.starts_with(&(d_low.clone() + "\\")) {
+        return Err("禁止直接选择程序凭据数据目录（gemini-mcp-data）".to_string());
+    }
+
+    if relax_limits {
+        return Ok(canon);
+    }
+
+    // Reject drive roots (e.g. C:, D:)
+    if canon_str.len() <= 3 && canon_str.ends_with(':') {
+        return Err("禁止选择磁盘根目录（可在「安全与工具权限」开启放宽目录限制）".to_string());
+    }
+
+    if d_low.starts_with(&(c_low.clone() + "\\")) {
+        return Err("禁止选择包含程序数据目录的上级目录（防泄露凭据和 Token）".to_string());
     }
 
     if let Ok(exe) = std::env::current_exe() {
@@ -145,12 +153,12 @@ pub fn validate_project_directory(dir_str: &str, data_dir: &Path) -> Result<Path
         if let Ok(val) = std::env::var(env_key) {
             let v_low = val.trim_end_matches(['\\', '/']).to_ascii_lowercase();
             if c_low == v_low {
-                return Err(format!("禁止直接选择系统目录或用户主目录：{val}"));
+                return Err(format!("禁止直接选择系统目录或用户主目录（可开启放宽目录限制）：{val}"));
             }
             if (env_key == "SystemRoot" || env_key == "WINDIR" || env_key.starts_with("ProgramFiles"))
                 && c_low.starts_with(&(v_low + "\\"))
             {
-                return Err("禁止选择 Windows 系统或程序安装目录".to_string());
+                return Err("禁止选择 Windows 系统或程序安装目录（可开启放宽目录限制）".to_string());
             }
         }
     }
@@ -187,17 +195,113 @@ pub fn resolve_existing_path(root_canon: &Path, rel_input: &str, allow_root: boo
     Ok((target_canon, rel))
 }
 
+pub fn is_git_internal_segment(path_str: &str) -> bool {
+    path_str
+        .replace('\\', "/")
+        .split('/')
+        .any(|seg| seg.eq_ignore_ascii_case(".git"))
+}
+
+pub fn resolve_existing_path_cfg(
+    root_canon: &Path,
+    cfg: &AppConfig,
+    raw_input: &str,
+    allow_root: bool,
+) -> Result<(PathBuf, String), String> {
+    if !cfg.relax_directory_limits {
+        return resolve_existing_path(root_canon, raw_input, allow_root);
+    }
+    let trimmed = raw_input.trim();
+    if trimmed.is_empty() || trimmed == "." {
+        if !allow_root {
+            return Err("Invalid file path".to_string());
+        }
+        return Ok((root_canon.to_path_buf(), ".".to_string()));
+    }
+    let raw_p = Path::new(trimmed);
+    let candidate = if raw_p.is_absolute() {
+        raw_p.to_path_buf()
+    } else {
+        root_canon.join(raw_p)
+    };
+    if !candidate.exists() {
+        return Err(format!("Path not found: {trimmed}"));
+    }
+    let canon = strip_win_prefix(&fs::canonicalize(&candidate).map_err(|e| format!("Invalid path: {e}"))?);
+    let disp = if let Ok(rel) = canon.strip_prefix(root_canon) {
+        let s = rel.to_string_lossy().replace('\\', "/");
+        if s.is_empty() { ".".to_string() } else { s }
+    } else {
+        canon.to_string_lossy().to_string()
+    };
+    Ok((canon, disp))
+}
+
+pub fn resolve_cwd_for_shell(
+    root_canon: &Path,
+    cfg: &AppConfig,
+    cwd_opt: Option<&str>,
+) -> Result<PathBuf, String> {
+    let Some(raw) = cwd_opt.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(root_canon.to_path_buf());
+    };
+    let (abs, _) = resolve_existing_path_cfg(root_canon, cfg, raw, true)?;
+    if !abs.is_dir() {
+        return Err(format!("Working directory is not a folder: {raw}"));
+    }
+    Ok(abs)
+}
+
 pub fn resolve_writable_target(
     root_canon: &Path,
     cfg: &AppConfig,
     rel_input: &str,
     must_exist: bool,
 ) -> Result<(PathBuf, String), String> {
+    if cfg.relax_directory_limits {
+        let trimmed = rel_input.trim();
+        if trimmed.is_empty() || trimmed == "." {
+            return Err("Invalid target file path".to_string());
+        }
+        if is_git_internal_segment(trimmed) {
+            return Err("Writing inside .git directory is blocked".to_string());
+        }
+        let raw_p = Path::new(trimmed);
+        let candidate = if raw_p.is_absolute() {
+            raw_p.to_path_buf()
+        } else {
+            root_canon.join(raw_p)
+        };
+        if !cfg.allow_hidden_files {
+            if let Some(fname) = candidate.file_name().and_then(|s| s.to_str()) {
+                if fname.starts_with('.') {
+                    return Err("Hidden files (starting with .) require allow_hidden_files enabled".to_string());
+                }
+            }
+        }
+        if candidate.exists() {
+            let meta = fs::symlink_metadata(&candidate).map_err(|e| e.to_string())?;
+            if meta.file_type().is_symlink() {
+                return Err("Symbolic links are not allowed in target path".to_string());
+            }
+            if meta.is_dir() {
+                return Err("Target path is a directory".to_string());
+            }
+        } else if must_exist {
+            return Err(format!("File does not exist: {trimmed}"));
+        }
+        let disp = candidate.to_string_lossy().to_string();
+        return Ok((candidate, disp));
+    }
+
     let rel = normalize_rel_posix(rel_input)?;
     if rel.is_empty() {
         return Err("Invalid target file path".to_string());
     }
-    if has_hidden_segment(&rel) {
+    if is_git_internal_segment(&rel) {
+        return Err("Writing inside .git directory is blocked".to_string());
+    }
+    if !cfg.allow_hidden_files && has_hidden_segment(&rel) {
         return Err("Hidden files or directories (starting with .) are not writable".to_string());
     }
     if rel.split('/').any(is_excluded_dir) {

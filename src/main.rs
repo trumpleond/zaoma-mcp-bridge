@@ -15,7 +15,7 @@ fn main() {
         Ok(l) => Some(l),
         Err(_) => {
             rfd::MessageDialog::new()
-                .set_title("Gemini MCP Desktop")
+                .set_title("ZaoMa MCP Bridge")
                 .set_description("程序已在后台运行，请查看右下角系统托盘图标。")
                 .set_level(rfd::MessageLevel::Info)
                 .show();

@@ -2,19 +2,22 @@ use crate::config::{atomic_write_bytes, random_base64url, AppConfig};
 use crate::oauth::now_ms;
 use crate::sandbox::{
     has_hidden_segment, is_binary_bytes, is_binary_file, is_excluded_dir, normalize_rel_posix,
-    resolve_existing_path, resolve_writable_target, strip_win_prefix,
+    resolve_cwd_for_shell, resolve_existing_path_cfg, resolve_writable_target, strip_win_prefix,
 };
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
+use base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine};
 use regex::{Regex, RegexBuilder};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -26,6 +29,8 @@ const MAX_WRITE_BYTES: usize = 512 * 1024;
 const MAX_OVERWRITE_LINES: usize = 300;
 const MAX_UPLOAD_BYTES: usize = 20 * 1024 * 1024;
 const MAX_GIT_CHARS: usize = 60_000;
+const MAX_CMD_CHARS: usize = 50_000;
+const MAX_BG_LOG_LINES: usize = 1000;
 
 #[derive(Clone)]
 struct DownloadEntry {
@@ -48,6 +53,16 @@ struct PreviewEntry {
     expires_at: i64,
 }
 
+pub struct BgProcessEntry {
+    pub id: String,
+    pub pid: u32,
+    pub command: String,
+    pub cwd: String,
+    pub child: Child,
+    pub logs: Arc<Mutex<VecDeque<String>>>,
+    pub exit_code: Option<i32>,
+}
+
 pub struct ToolEngine {
     pub root_canon: PathBuf,
     pub public_base_url: String,
@@ -55,7 +70,10 @@ pub struct ToolEngine {
     download_tokens: Mutex<HashMap<String, DownloadEntry>>,
     upload_tokens: Mutex<HashMap<String, UploadEntry>>,
     preview_tokens: Mutex<HashMap<String, PreviewEntry>>,
+    bg_processes: Mutex<HashMap<String, BgProcessEntry>>,
+    bg_seq: Mutex<u64>,
     pub log_fn: Arc<dyn Fn(&str) + Send + Sync>,
+    pub term_fn: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
 impl ToolEngine {
@@ -64,6 +82,7 @@ impl ToolEngine {
         public_base_url: String,
         config: Arc<RwLock<AppConfig>>,
         log_fn: Arc<dyn Fn(&str) + Send + Sync>,
+        term_fn: Arc<dyn Fn(&str) + Send + Sync>,
     ) -> Self {
         Self {
             root_canon,
@@ -72,8 +91,28 @@ impl ToolEngine {
             download_tokens: Mutex::new(HashMap::new()),
             upload_tokens: Mutex::new(HashMap::new()),
             preview_tokens: Mutex::new(HashMap::new()),
+            bg_processes: Mutex::new(HashMap::new()),
+            bg_seq: Mutex::new(0),
             log_fn,
+            term_fn,
         }
+    }
+
+    fn emit_term(&self, header: &str, cmd_line: &str, exit_code: i32, elapsed_ms: u128, stdout: &str, stderr: &str) {
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        let mut out = String::new();
+        out.push_str(&format!("[{ts}] {header}\n$ {cmd_line}\n[exit: {exit_code} | {elapsed_ms} ms]\n"));
+        if !stdout.trim().is_empty() {
+            out.push_str(&truncate_chars(stdout.trim_end(), 4000));
+            out.push('\n');
+        }
+        if !stderr.trim().is_empty() {
+            out.push_str("[stderr]\n");
+            out.push_str(&truncate_chars(stderr.trim_end(), 2000));
+            out.push('\n');
+        }
+        out.push_str("────────────────────────────────────────");
+        (self.term_fn)(&out);
     }
 
     pub fn list_tool_definitions(&self) -> Vec<Value> {
@@ -106,13 +145,27 @@ impl ToolEngine {
             "git_history" => self.tool_git_history(args),
             "git_commit" => self.tool_git_commit(args),
             "run_build_check" => self.tool_run_build_check(args),
+            "run_shell_command" => self.tool_run_shell_command(args),
+            "manage_background_process" => self.tool_manage_background_process(args),
+            "ssh_exec" => self.tool_ssh_exec(args),
+            "get_system_info" => self.tool_get_system_info(args),
+            "clipboard_rw" => self.tool_clipboard_rw(args),
+            "capture_screen" => self.tool_capture_screen(args),
+            "http_request" => self.tool_http_request(args),
             "create_download_link" => self.tool_create_download_link(args),
             "create_upload_link" => self.tool_create_upload_link(args),
             "create_preview_link" => self.tool_create_preview_link(args),
             _ => Err(format!("Unknown tool: {name}")),
         };
         match res {
-            Ok(v) => ok_result(v),
+            Ok(v) => {
+                if v.get("__mcp_raw_content").and_then(Value::as_bool) == Some(true) {
+                    if let Some(content) = v.get("content").cloned() {
+                        return json!({ "content": content });
+                    }
+                }
+                ok_result(v)
+            }
             Err(e) => err_result(&e),
         }
     }
@@ -124,12 +177,14 @@ impl ToolEngine {
             .and_then(Value::as_u64)
             .unwrap_or(4)
             .clamp(1, 10) as usize;
-        let (abs, rel) = resolve_existing_path(&self.root_canon, subpath, true)?;
+        let cfg = self.config.read().unwrap().clone();
+        let (abs, rel) = resolve_existing_path_cfg(&self.root_canon, &cfg, subpath, true)?;
         if !abs.is_dir() {
             return Err("subpath must be a directory".into());
         }
+        let prefix = if rel == "." { String::new() } else { rel.clone() };
         let mut items = Vec::new();
-        walk_tree(&abs, &rel, max_depth, 1, &mut items)?;
+        walk_tree(&abs, &prefix, max_depth, 1, &mut items)?;
         Ok(json!({
             "projectRoot": self.root_canon.to_string_lossy(),
             "subpath": if rel.is_empty() { "." } else { &rel },
@@ -168,12 +223,14 @@ impl ToolEngine {
             .build()
             .map_err(|e| format!("Invalid regex: {e}"))?;
 
-        let (abs, rel) = resolve_existing_path(&self.root_canon, subpath, true)?;
+        let cfg = self.config.read().unwrap().clone();
+        let (abs, rel) = resolve_existing_path_cfg(&self.root_canon, &cfg, subpath, true)?;
+        let prefix = if rel == "." { String::new() } else { rel.clone() };
         let mut files = Vec::new();
         if abs.is_file() {
             files.push((abs, rel));
         } else {
-            collect_files(&abs, &rel, &mut files)?;
+            collect_files(&abs, &prefix, &mut files)?;
         }
 
         let mut matches = Vec::new();
@@ -230,7 +287,8 @@ impl ToolEngine {
             .get("filePath")
             .and_then(Value::as_str)
             .ok_or("filePath is required")?;
-        let (abs, rel) = resolve_existing_path(&self.root_canon, file_path, false)?;
+        let cfg = self.config.read().unwrap().clone();
+        let (abs, rel) = resolve_existing_path_cfg(&self.root_canon, &cfg, file_path, false)?;
         if !abs.is_file() {
             return Err("Target is not a file".into());
         }
@@ -324,6 +382,7 @@ impl ToolEngine {
             .unwrap_or(80_000)
             .clamp(100, 100_000) as usize;
 
+        let cfg = self.config.read().unwrap().clone();
         let mut used = 0usize;
         let mut files = Vec::new();
         for item in arr {
@@ -332,7 +391,7 @@ impl ToolEngine {
                 files.push(json!({ "filePath": fp, "skipped": true, "reason": "maxTotalChars reached" }));
                 continue;
             }
-            match resolve_existing_path(&self.root_canon, fp, false) {
+            match resolve_existing_path_cfg(&self.root_canon, &cfg, fp, false) {
                 Ok((abs, rel)) => {
                     if !abs.is_file() {
                         files.push(json!({ "filePath": rel, "error": "Not a file" }));
@@ -521,8 +580,9 @@ impl ToolEngine {
     }
 
     fn tool_get_git_diff(&self, args: &Value) -> Result<Value, String> {
+        let cfg = self.config.read().unwrap().clone();
         let filter_rel = if let Some(fp) = args.get("filePath").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            Some(resolve_existing_path(&self.root_canon, fp, false)?.1)
+            Some(resolve_existing_path_cfg(&self.root_canon, &cfg, fp, false)?.1)
         } else {
             None
         };
@@ -563,8 +623,9 @@ impl ToolEngine {
     }
 
     fn tool_git_history(&self, args: &Value) -> Result<Value, String> {
+        let cfg = self.config.read().unwrap().clone();
         let filter_rel = if let Some(fp) = args.get("filePath").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            Some(resolve_existing_path(&self.root_canon, fp, false)?.1)
+            Some(resolve_existing_path_cfg(&self.root_canon, &cfg, fp, false)?.1)
         } else {
             None
         };
@@ -694,19 +755,563 @@ impl ToolEngine {
         command.creation_flags(CREATE_NO_WINDOW);
 
         let output = command.output().map_err(|e| format!("Failed to run {prog}: {e}"))?;
+        let stdout = decode_windows_bytes(&output.stdout);
+        let stderr = decode_windows_bytes(&output.stderr);
+        let code = output.status.code().unwrap_or(1);
+        self.emit_term(
+            &format!("[质检] {}", self.root_canon.display()),
+            &format!("{} {}", prog, cmd_args.join(" ")),
+            code,
+            0,
+            &stdout,
+            &stderr,
+        );
         Ok(json!({
-            "exitCode": output.status.code().unwrap_or(1),
+            "exitCode": code,
             "command": format!("{} {}", prog, cmd_args.join(" ")),
-            "stdout": String::from_utf8_lossy(&output.stdout),
-            "stderr": String::from_utf8_lossy(&output.stderr),
+            "stdout": stdout,
+            "stderr": stderr,
         }))
+    }
+
+    fn tool_run_shell_command(&self, args: &Value) -> Result<Value, String> {
+        let cmd_text = args
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or("command is required")?;
+        let shell = args
+            .get("shell")
+            .and_then(Value::as_str)
+            .unwrap_or("powershell")
+            .to_ascii_lowercase();
+        let timeout_secs = args
+            .get("timeoutSeconds")
+            .and_then(Value::as_u64)
+            .unwrap_or(30)
+            .clamp(1, 180);
+
+        let cfg = self.config.read().unwrap().clone();
+        let cwd = resolve_cwd_for_shell(
+            &self.root_canon,
+            &cfg,
+            args.get("cwd").and_then(Value::as_str),
+        )?;
+
+        let started = Instant::now();
+        let (code, timed_out, stdout, stderr) =
+            execute_shell_sync(&shell, cmd_text, &cwd, Duration::from_secs(timeout_secs))?;
+        let elapsed_ms = started.elapsed().as_millis();
+
+        self.emit_term(
+            &format!("[SHELL:{}] {}", shell, cwd.display()),
+            cmd_text,
+            code,
+            elapsed_ms,
+            &stdout,
+            &stderr,
+        );
+
+        Ok(json!({
+            "shell": shell,
+            "cwd": cwd.to_string_lossy(),
+            "exitCode": code,
+            "timedOut": timed_out,
+            "durationMs": elapsed_ms,
+            "stdout": truncate_chars(&stdout, MAX_CMD_CHARS),
+            "stderr": truncate_chars(&stderr, MAX_CMD_CHARS),
+        }))
+    }
+
+    fn tool_manage_background_process(&self, args: &Value) -> Result<Value, String> {
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .ok_or("action is required (start|list|logs|stop)")?;
+
+        match action {
+            "start" => {
+                let cmd_text = args
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or("command is required for start")?;
+                let shell = args
+                    .get("shell")
+                    .and_then(Value::as_str)
+                    .unwrap_or("powershell")
+                    .to_ascii_lowercase();
+                let cfg = self.config.read().unwrap().clone();
+                let cwd = resolve_cwd_for_shell(
+                    &self.root_canon,
+                    &cfg,
+                    args.get("cwd").and_then(Value::as_str),
+                )?;
+
+                let mut cmd = build_shell_command(&shell, cmd_text, &cwd)?;
+                cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+                let mut child = cmd.spawn().map_err(|e| format!("Failed to spawn process: {e}"))?;
+                let pid = child.id();
+
+                let logs = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_BG_LOG_LINES)));
+                if let Some(out) = child.stdout.take() {
+                    spawn_pipe_reader(out, Arc::clone(&logs), false);
+                }
+                if let Some(err) = child.stderr.take() {
+                    spawn_pipe_reader(err, Arc::clone(&logs), true);
+                }
+
+                let id = {
+                    let mut seq = self.bg_seq.lock().unwrap();
+                    *seq += 1;
+                    format!("bg_{}", *seq)
+                };
+
+                self.emit_term(
+                    &format!("[BG START {} | pid={}] {}", id, pid, cwd.display()),
+                    cmd_text,
+                    0,
+                    0,
+                    "Started in background",
+                    "",
+                );
+
+                self.bg_processes.lock().unwrap().insert(
+                    id.clone(),
+                    BgProcessEntry {
+                        id: id.clone(),
+                        pid,
+                        command: cmd_text.to_string(),
+                        cwd: cwd.to_string_lossy().to_string(),
+                        child,
+                        logs,
+                        exit_code: None,
+                    },
+                );
+
+                Ok(json!({
+                    "id": id,
+                    "pid": pid,
+                    "cwd": cwd.to_string_lossy(),
+                    "command": cmd_text,
+                    "status": "running"
+                }))
+            }
+            "list" => {
+                let mut map = self.bg_processes.lock().unwrap();
+                let mut list = Vec::new();
+                for entry in map.values_mut() {
+                    if entry.exit_code.is_none() {
+                        if let Ok(Some(st)) = entry.child.try_wait() {
+                            entry.exit_code = Some(st.code().unwrap_or(0));
+                        }
+                    }
+                    let line_count = entry.logs.lock().unwrap().len();
+                    list.push(json!({
+                        "id": entry.id,
+                        "pid": entry.pid,
+                        "command": entry.command,
+                        "cwd": entry.cwd,
+                        "running": entry.exit_code.is_none(),
+                        "exitCode": entry.exit_code,
+                        "bufferedLines": line_count
+                    }));
+                }
+                Ok(json!({ "processes": list }))
+            }
+            "logs" => {
+                let id = args.get("id").and_then(Value::as_str).ok_or("id is required")?;
+                let tail = args.get("tailLines").and_then(Value::as_u64).unwrap_or(100).clamp(1, 500) as usize;
+                let mut map = self.bg_processes.lock().unwrap();
+                let entry = map.get_mut(id).ok_or_else(|| format!("Background process not found: {id}"))?;
+                if entry.exit_code.is_none() {
+                    if let Ok(Some(st)) = entry.child.try_wait() {
+                        entry.exit_code = Some(st.code().unwrap_or(0));
+                    }
+                }
+                let q = entry.logs.lock().unwrap();
+                let start = q.len().saturating_sub(tail);
+                let lines: Vec<String> = q.iter().skip(start).cloned().collect();
+                Ok(json!({
+                    "id": entry.id,
+                    "pid": entry.pid,
+                    "running": entry.exit_code.is_none(),
+                    "exitCode": entry.exit_code,
+                    "lineCount": lines.len(),
+                    "logs": lines.join("\n")
+                }))
+            }
+            "stop" => {
+                let id = args.get("id").and_then(Value::as_str).ok_or("id is required")?;
+                let mut map = self.bg_processes.lock().unwrap();
+                let mut entry = map.remove(id).ok_or_else(|| format!("Background process not found: {id}"))?;
+                let _ = entry.child.kill();
+                #[cfg(windows)]
+                {
+                    let mut tk = Command::new("taskkill");
+                    tk.args(["/F", "/T", "/PID", &entry.pid.to_string()]);
+                    tk.creation_flags(CREATE_NO_WINDOW);
+                    let _ = tk.output();
+                }
+                self.emit_term(
+                    &format!("[BG STOP {} | pid={}]", id, entry.pid),
+                    &entry.command,
+                    0,
+                    0,
+                    "Process terminated",
+                    "",
+                );
+                Ok(json!({ "id": id, "pid": entry.pid, "stopped": true }))
+            }
+            _ => Err(format!("Invalid action '{action}'; expected start|list|logs|stop")),
+        }
+    }
+
+    fn tool_ssh_exec(&self, args: &Value) -> Result<Value, String> {
+        let host = args
+            .get("host")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or("host is required")?;
+        let command = args
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or("command is required")?;
+        let user = args.get("user").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let port = args.get("port").and_then(Value::as_u64).unwrap_or(22).clamp(1, 65535) as u16;
+        let key_path = args.get("keyPath").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let password = args.get("password").and_then(Value::as_str).filter(|s| !s.is_empty());
+        let timeout_secs = args.get("timeoutSeconds").and_then(Value::as_u64).unwrap_or(30).clamp(1, 180);
+
+        let target = if let Some(u) = user {
+            if host.contains('@') { host.to_string() } else { format!("{u}@{host}") }
+        } else {
+            host.to_string()
+        };
+
+        let ssh_bin = if Path::new(r"C:\Windows\System32\OpenSSH\ssh.exe").is_file() {
+            r"C:\Windows\System32\OpenSSH\ssh.exe"
+        } else {
+            "ssh"
+        };
+
+        let mut cmd = Command::new(ssh_bin);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        cmd.arg("-o").arg("StrictHostKeyChecking=accept-new")
+            .arg("-o").arg("ConnectTimeout=10")
+            .arg("-p").arg(port.to_string());
+
+        if let Some(kp) = key_path {
+            cmd.arg("-i").arg(kp);
+        }
+
+        let mut askpass_tmp: Option<PathBuf> = None;
+        if let Some(pwd) = password {
+            let tmp_bat = std::env::temp_dir().join(format!("gemini_ssh_askpass_{}.cmd", random_hex_short()));
+            let safe_pwd = pwd.replace('^', "^^").replace('&', "^&").replace('|', "^|").replace('<', "^<").replace('>', "^>");
+            let script = format!("@echo off\r\necho {safe_pwd}\r\n");
+            fs::write(&tmp_bat, script).map_err(|e| format!("Failed to prepare SSH_ASKPASS: {e}"))?;
+            cmd.env("SSH_ASKPASS", &tmp_bat)
+                .env("SSH_ASKPASS_REQUIRE", "force")
+                .env("DISPLAY", "dummy:0");
+            askpass_tmp = Some(tmp_bat);
+        } else {
+            cmd.arg("-o").arg("BatchMode=yes");
+        }
+
+        let remote_wrapped = format!("export LANG=en_US.UTF-8 LC_ALL=C.UTF-8 2>/dev/null || true; {command}");
+        cmd.arg(&target).arg(&remote_wrapped);
+
+        let started = Instant::now();
+        let res = run_command_with_timeout(cmd, Duration::from_secs(timeout_secs));
+        if let Some(p) = askpass_tmp {
+            let _ = fs::remove_file(p);
+        }
+        let (code, timed_out, stdout, stderr) = res?;
+        let elapsed_ms = started.elapsed().as_millis();
+
+        self.emit_term(
+            &format!("[SSH] {target}:{port}"),
+            command,
+            code,
+            elapsed_ms,
+            &stdout,
+            &stderr,
+        );
+
+        Ok(json!({
+            "target": target,
+            "port": port,
+            "exitCode": code,
+            "timedOut": timed_out,
+            "durationMs": elapsed_ms,
+            "stdout": truncate_chars(&stdout, MAX_CMD_CHARS),
+            "stderr": truncate_chars(&stderr, MAX_CMD_CHARS),
+        }))
+    }
+
+    fn tool_get_system_info(&self, args: &Value) -> Result<Value, String> {
+        let include: Vec<String> = args
+            .get("include")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_ascii_lowercase())).collect())
+            .filter(|v: &Vec<String>| !v.is_empty())
+            .unwrap_or_else(|| vec!["summary".into(), "disks".into(), "processes".into(), "ports".into()]);
+
+        let inc_procs = if include.iter().any(|s| s == "processes") { "$true" } else { "$false" };
+        let inc_ports = if include.iter().any(|s| s == "ports") { "$true" } else { "$false" };
+        let ps = format!(
+            r#"
+$res = @{{}}
+$os = Get-CimInstance Win32_OperatingSystem
+$cs = Get-CimInstance Win32_ComputerSystem
+$res.summary = @{{
+  computerName = $env:COMPUTERNAME
+  userName = $env:USERNAME
+  os = $os.Caption
+  version = $os.Version
+  totalMemoryGB = [math]::Round($cs.TotalPhysicalMemory / 1GB, 2)
+  freeMemoryGB = [math]::Round($os.FreePhysicalMemory / 1MB, 2)
+  cpuCores = $cs.NumberOfLogicalProcessors
+  uptimeHours = [math]::Round(((Get-Date) - $os.LastBootUpTime).TotalHours, 1)
+}}
+$res.disks = @(Get-PSDrive -PSProvider FileSystem | Select-Object Name, @{{N='usedGB';E={{[math]::Round($_.Used/1GB,2)}}}}, @{{N='freeGB';E={{[math]::Round($_.Free/1GB,2)}}}})
+if ({inc_procs}) {{
+  $res.topProcesses = @(Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 25 Id, ProcessName, @{{N='memMB';E={{[math]::Round($_.WorkingSet64/1MB,1)}}}}, @{{N='cpuSec';E={{if($_.CPU){{[math]::Round($_.CPU,1)}}else{{0}}}}}})
+}}
+if ({inc_ports}) {{
+  $res.listeningPorts = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Sort-Object LocalPort | Select-Object -First 40 LocalAddress, LocalPort, OwningProcess)
+}}
+$res | ConvertTo-Json -Depth 4 -Compress
+"#
+        );
+
+        let (_code, _to, stdout, stderr) = execute_shell_sync("powershell", &ps, &self.root_canon, Duration::from_secs(15))?;
+        if let Ok(parsed) = serde_json::from_str::<Value>(stdout.trim()) {
+            Ok(parsed)
+        } else {
+            Err(format!("Failed to inspect system info: {stderr} {stdout}"))
+        }
+    }
+
+    fn tool_clipboard_rw(&self, args: &Value) -> Result<Value, String> {
+        let action = args.get("action").and_then(Value::as_str).unwrap_or("read");
+        let mut cb = arboard::Clipboard::new().map_err(|e| format!("Clipboard open failed: {e}"))?;
+        match action {
+            "read" => {
+                let text = cb.get_text().unwrap_or_default();
+                Ok(json!({ "action": "read", "chars": text.chars().count(), "text": truncate_chars(&text, MAX_CMD_CHARS) }))
+            }
+            "write" => {
+                let text = args.get("text").and_then(Value::as_str).ok_or("text is required for write")?;
+                cb.set_text(text.to_string()).map_err(|e| format!("Clipboard write failed: {e}"))?;
+                Ok(json!({ "action": "write", "ok": true, "chars": text.chars().count() }))
+            }
+            _ => Err("Invalid action; expected 'read' or 'write'".into()),
+        }
+    }
+
+    fn tool_capture_screen(&self, args: &Value) -> Result<Value, String> {
+        let ttl = args.get("ttlSeconds").and_then(Value::as_i64).unwrap_or(1800).clamp(30, 7200);
+        let max_width = args.get("maxWidth").and_then(Value::as_u64).unwrap_or(1440).clamp(480, 3840) as u32;
+        let return_image = args.get("returnImage").and_then(Value::as_bool).unwrap_or(true);
+        let window_title = args.get("windowTitle").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+
+        let out_png = std::env::temp_dir().join(format!("gemini_mcp_cap_{}.png", random_hex_short()));
+        let out_esc = out_png.to_string_lossy().replace('\'', "''");
+        let title_esc = window_title.unwrap_or("").replace('\'', "''");
+
+        let ps = format!(
+            r#"
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$titleFilter = '{title_esc}'
+$bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$mode = 'primary_screen'
+
+if ($titleFilter -ne '') {{
+  Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public struct RECT {{ public int Left; public int Top; public int Right; public int Bottom; }}
+public static class WinCap {{
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+}}
+"@
+  $proc = Get-Process | Where-Object {{ $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like "*$titleFilter*" }} | Select-Object -First 1
+  if ($proc) {{
+    $rect = New-Object RECT
+    if ([WinCap]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)) {{
+      $w = [Math]::Max(1, $rect.Right - $rect.Left)
+      $h = [Math]::Max(1, $rect.Bottom - $rect.Top)
+      $bounds = New-Object System.Drawing.Rectangle($rect.Left, $rect.Top, $w, $h)
+      $mode = "window:" + $proc.MainWindowTitle
+    }}
+  }}
+}}
+
+$bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+$g.Dispose()
+
+$finalBmp = $bmp
+$maxW = {max_width}
+if ($bmp.Width -gt $maxW) {{
+  $newH = [int][Math]::Round($bmp.Height * ($maxW / [double]$bmp.Width))
+  $scaled = New-Object System.Drawing.Bitmap($maxW, $newH)
+  $sg = [System.Drawing.Graphics]::FromImage($scaled)
+  $sg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+  $sg.DrawImage($bmp, 0, 0, $maxW, $newH)
+  $sg.Dispose()
+  $bmp.Dispose()
+  $finalBmp = $scaled
+}}
+
+$finalBmp.Save('{out_esc}', [System.Drawing.Imaging.ImageFormat]::Png)
+$fw = $finalBmp.Width; $fh = $finalBmp.Height
+$finalBmp.Dispose()
+@{{ width = $fw; height = $fh; mode = $mode }} | ConvertTo-Json -Compress
+"#
+        );
+
+        let (code, _to, stdout, stderr) = execute_shell_sync("powershell", &ps, &self.root_canon, Duration::from_secs(20))?;
+        if code != 0 || !out_png.is_file() {
+            return Err(format!("Screen capture failed: {stderr} {stdout}"));
+        }
+
+        let bytes = fs::read(&out_png).map_err(|e| format!("Read capture failed: {e}"))?;
+        let meta_info: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|_| json!({}));
+
+        let token = random_base64url(24);
+        let now = now_ms();
+        {
+            let mut pmap = self.preview_tokens.lock().unwrap();
+            pmap.retain(|_, v| v.expires_at > now);
+            pmap.insert(token.clone(), PreviewEntry { abs_path: out_png.clone(), expires_at: now + ttl * 1000 });
+        }
+        {
+            let mut dmap = self.download_tokens.lock().unwrap();
+            dmap.retain(|_, v| v.expires_at > now);
+            dmap.insert(
+                token.clone(),
+                DownloadEntry {
+                    abs_path: out_png.clone(),
+                    file_name: "screenshot.png".into(),
+                    remaining: 10,
+                    expires_at: now + ttl * 1000,
+                },
+            );
+        }
+
+        let info = json!({
+            "previewUrl": format!("{}/pv/{}", self.public_base_url, token),
+            "downloadUrl": format!("{}/mcp-download/{}", self.public_base_url, token),
+            "filePath": out_png.to_string_lossy(),
+            "sizeBytes": bytes.len(),
+            "width": meta_info.get("width"),
+            "height": meta_info.get("height"),
+            "mode": meta_info.get("mode"),
+            "ttlSeconds": ttl
+        });
+
+        self.emit_term(
+            "[SCREENSHOT]",
+            &format!("capture_screen ({})", window_title.unwrap_or("primary")),
+            0,
+            0,
+            &format!("Captured {} ({} bytes)", out_png.display(), bytes.len()),
+            "",
+        );
+
+        if return_image && bytes.len() <= 2_500_000 {
+            let b64 = BASE64_STD.encode(&bytes);
+            return Ok(json!({
+                "__mcp_raw_content": true,
+                "content": [
+                    { "type": "text", "text": serde_json::to_string_pretty(&info).unwrap_or_default() },
+                    { "type": "image", "data": b64, "mimeType": "image/png" }
+                ]
+            }));
+        }
+
+        Ok(info)
+    }
+
+    fn tool_http_request(&self, args: &Value) -> Result<Value, String> {
+        let url_str = args
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+            .ok_or("Valid http:// or https:// url is required")?;
+        let method = args
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or("GET")
+            .to_ascii_uppercase();
+        if !matches!(method.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD") {
+            return Err(format!("Unsupported HTTP method: {method}"));
+        }
+        let timeout_secs = args.get("timeoutSeconds").and_then(Value::as_u64).unwrap_or(15).clamp(1, 60);
+        let headers_json = args.get("headers").cloned().unwrap_or_else(|| json!({}));
+        let body_opt = args.get("body").and_then(Value::as_str);
+
+        let url_b64 = BASE64_STD.encode(url_str.as_bytes());
+        let hdr_b64 = BASE64_STD.encode(headers_json.to_string().as_bytes());
+        let body_b64 = body_opt.map(|b| BASE64_STD.encode(b.as_bytes())).unwrap_or_default();
+
+        let ps = format!(
+            r#"
+$u = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{url_b64}'))
+$hdrObj = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{hdr_b64}')) | ConvertFrom-Json
+$hdrs = @{{}}
+foreach ($p in $hdrObj.PSObject.Properties) {{ $hdrs[$p.Name] = [string]$p.Value }}
+$params = @{{ Uri = $u; Method = '{method}'; TimeoutSec = {timeout_secs}; Headers = $hdrs; UseBasicParsing = $true }}
+if ('{body_b64}' -ne '') {{
+  $params.Body = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{body_b64}'))
+  if (-not $hdrs.ContainsKey('Content-Type')) {{ $params.ContentType = 'application/json; charset=utf-8' }}
+}}
+try {{
+  $resp = Invoke-WebRequest @params
+  @{{ statusCode = [int]$resp.StatusCode; content = [string]$resp.Content }} | ConvertTo-Json -Compress
+}} catch {{
+  $sc = 0; $msg = $_.Exception.Message
+  if ($_.Exception.Response) {{
+    $sc = [int]$_.Exception.Response.StatusCode
+    try {{
+      $sr = New-Object System.IO.StreamReader($_.Exception.Response.GetResponseStream())
+      $msg = $sr.ReadToEnd()
+    }} catch {{}}
+  }}
+  @{{ statusCode = $sc; error = $msg }} | ConvertTo-Json -Compress
+}}
+"#
+        );
+
+        let (_code, _to, stdout, stderr) = execute_shell_sync("powershell", &ps, &self.root_canon, Duration::from_secs(timeout_secs + 5))?;
+        let mut parsed: Value = serde_json::from_str(stdout.trim())
+            .unwrap_or_else(|_| json!({ "raw": truncate_chars(&stdout, MAX_CMD_CHARS), "stderr": stderr }));
+        if let Some(c) = parsed.get("content").and_then(Value::as_str).map(String::from) {
+            parsed["content"] = Value::String(truncate_chars(&c, MAX_CMD_CHARS));
+        }
+        Ok(parsed)
     }
 
     fn tool_create_download_link(&self, args: &Value) -> Result<Value, String> {
         let file_path = args.get("filePath").and_then(Value::as_str).ok_or("filePath is required")?;
         let ttl = args.get("ttlSeconds").and_then(Value::as_i64).unwrap_or(600).clamp(30, 3600);
         let max_dl = args.get("maxDownloads").and_then(Value::as_u64).unwrap_or(3).clamp(1, 20) as u32;
-        let (abs, rel) = resolve_existing_path(&self.root_canon, file_path, false)?;
+        let cfg = self.config.read().unwrap().clone();
+        let (abs, rel) = resolve_existing_path_cfg(&self.root_canon, &cfg, file_path, false)?;
         let meta = fs::metadata(&abs).map_err(|e| e.to_string())?;
         if !meta.is_file() {
             return Err("Target is not a regular file".into());
@@ -769,7 +1374,8 @@ impl ToolEngine {
     fn tool_create_preview_link(&self, args: &Value) -> Result<Value, String> {
         let file_path = args.get("filePath").and_then(Value::as_str).ok_or("filePath is required")?;
         let ttl = args.get("ttlSeconds").and_then(Value::as_i64).unwrap_or(1800).clamp(30, 7200);
-        let (abs, rel) = resolve_existing_path(&self.root_canon, file_path, false)?;
+        let cfg = self.config.read().unwrap().clone();
+        let (abs, rel) = resolve_existing_path_cfg(&self.root_canon, &cfg, file_path, false)?;
         if !abs.is_file() {
             return Err("Target is not a regular file".into());
         }
@@ -1108,6 +1714,161 @@ fn collect_files(abs: &Path, rel_prefix: &str, out: &mut Vec<(PathBuf, String)>)
     Ok(())
 }
 
+fn random_hex_short() -> String {
+    crate::config::random_hex(6)
+}
+
+#[cfg(windows)]
+pub fn decode_windows_bytes(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
+    }
+    extern "system" {
+        fn MultiByteToWideChar(
+            code_page: u32,
+            dw_flags: u32,
+            lp_multi_byte_str: *const u8,
+            cb_multi_byte: i32,
+            lp_wide_char_str: *mut u16,
+            cch_wide_char: i32,
+        ) -> i32;
+    }
+    unsafe {
+        let len = MultiByteToWideChar(0, 0, bytes.as_ptr(), bytes.len() as i32, std::ptr::null_mut(), 0);
+        if len > 0 {
+            let mut wide = vec![0u16; len as usize];
+            let written = MultiByteToWideChar(0, 0, bytes.as_ptr(), bytes.len() as i32, wide.as_mut_ptr(), len);
+            if written > 0 {
+                return String::from_utf16_lossy(&wide[..written as usize]);
+            }
+        }
+    }
+    String::from_utf8_lossy(bytes).to_string()
+}
+
+#[cfg(not(windows))]
+pub fn decode_windows_bytes(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).to_string()
+}
+
+pub fn build_shell_command(shell: &str, cmd_text: &str, cwd: &Path) -> Result<Command, String> {
+    let mut cmd = if shell == "cmd" {
+        let mut c = Command::new("cmd");
+        c.args(["/d", "/c", &format!("chcp 65001>nul & {cmd_text}")]);
+        c
+    } else {
+        let wrapped = format!(
+            "$OutputEncoding = [System.Text.Encoding]::UTF8; \
+             [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+             [Console]::InputEncoding = [System.Text.Encoding]::UTF8; \
+             chcp 65001 | Out-Null;\n{cmd_text}"
+        );
+        let utf16: Vec<u8> = wrapped.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        let encoded = BASE64_STD.encode(utf16);
+        let mut c = Command::new("powershell");
+        c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &encoded]);
+        c
+    };
+    cmd.current_dir(cwd)
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
+        .env("LANG", "en_US.UTF-8");
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    Ok(cmd)
+}
+
+fn run_command_with_timeout(mut cmd: Command, timeout: Duration) -> Result<(i32, bool, String, String), String> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("Failed to spawn command: {e}"))?;
+    let pid = child.id();
+
+    let out_pipe = child.stdout.take();
+    let err_pipe = child.stderr.take();
+
+    let out_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = out_pipe {
+            let _ = std::io::Read::read_to_end(&mut r, &mut buf);
+        }
+        buf
+    });
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = err_pipe {
+            let _ = std::io::Read::read_to_end(&mut r, &mut buf);
+        }
+        buf
+    });
+
+    let start = Instant::now();
+    let mut timed_out = false;
+    let mut code = -1i32;
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                code = st.code().unwrap_or(0);
+                break;
+            }
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    timed_out = true;
+                    let _ = child.kill();
+                    #[cfg(windows)]
+                    {
+                        let mut tk = Command::new("taskkill");
+                        tk.args(["/F", "/T", "/PID", &pid.to_string()]);
+                        tk.creation_flags(CREATE_NO_WINDOW);
+                        let _ = tk.output();
+                    }
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(format!("Wait error: {e}")),
+        }
+    }
+
+    let out_bytes = out_handle.join().unwrap_or_default();
+    let err_bytes = err_handle.join().unwrap_or_default();
+    Ok((code, timed_out, decode_windows_bytes(&out_bytes), decode_windows_bytes(&err_bytes)))
+}
+
+pub fn execute_shell_sync(shell: &str, cmd_text: &str, cwd: &Path, timeout: Duration) -> Result<(i32, bool, String, String), String> {
+    let cmd = build_shell_command(shell, cmd_text, cwd)?;
+    run_command_with_timeout(cmd, timeout)
+}
+
+fn spawn_pipe_reader<R: std::io::Read + Send + 'static>(
+    reader: R,
+    logs: Arc<Mutex<VecDeque<String>>>,
+    is_err: bool,
+) {
+    std::thread::spawn(move || {
+        let mut br = BufReader::new(reader);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match br.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let text = decode_windows_bytes(&buf).trim_end_matches(['\r', '\n']).to_string();
+                    let line = if is_err { format!("[err] {text}") } else { text };
+                    let mut q = logs.lock().unwrap();
+                    q.push_back(line);
+                    while q.len() > MAX_BG_LOG_LINES {
+                        q.pop_front();
+                    }
+                }
+            }
+        }
+    });
+}
+
 fn run_git(cwd: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new("git");
     cmd.args(args).current_dir(cwd);
@@ -1369,6 +2130,117 @@ fn all_tool_schemas() -> Vec<Value> {
                 "properties": {
                     "checkOnly": { "type": "boolean" },
                     "verbose": { "type": "boolean" }
+                }
+            },
+            "annotations": { "destructiveHint": false }
+        }),
+        json!({
+            "name": "run_shell_command",
+            "title": "Run Local Shell Command",
+            "description": "Execute a PowerShell or CMD command on the local Windows machine with full UTF-8/GBK support (acts like local SSH).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["command"],
+                "properties": {
+                    "command": { "type": "string" },
+                    "shell": { "type": "string", "enum": ["powershell", "cmd"] },
+                    "cwd": { "type": "string" },
+                    "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 180 }
+                }
+            },
+            "annotations": { "destructiveHint": true }
+        }),
+        json!({
+            "name": "manage_background_process",
+            "title": "Manage Background Process",
+            "description": "Start, list, tail logs, or stop long-running background commands (like dev servers or scripts).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["start", "list", "logs", "stop"] },
+                    "id": { "type": "string" },
+                    "command": { "type": "string" },
+                    "shell": { "type": "string", "enum": ["powershell", "cmd"] },
+                    "cwd": { "type": "string" },
+                    "tailLines": { "type": "integer", "minimum": 1, "maximum": 500 }
+                }
+            },
+            "annotations": { "destructiveHint": true }
+        }),
+        json!({
+            "name": "ssh_exec",
+            "title": "Remote SSH Execute",
+            "description": "Run a shell command on a remote Linux/VPS host via OpenSSH (key, SSH agent, or optional password).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["host", "command"],
+                "properties": {
+                    "host": { "type": "string" },
+                    "user": { "type": "string" },
+                    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                    "command": { "type": "string" },
+                    "keyPath": { "type": "string" },
+                    "password": { "type": "string" },
+                    "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 180 }
+                }
+            },
+            "annotations": { "destructiveHint": true }
+        }),
+        json!({
+            "name": "get_system_info",
+            "title": "Get Local System Info",
+            "description": "Inspect local OS, CPU/RAM, disks, top running processes, and listening TCP ports.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "include": { "type": "array", "items": { "type": "string", "enum": ["summary", "disks", "processes", "ports"] } }
+                }
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "clipboard_rw",
+            "title": "Read/Write System Clipboard",
+            "description": "Read current text from Windows clipboard or write text into clipboard.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["read", "write"] },
+                    "text": { "type": "string" }
+                }
+            },
+            "annotations": { "destructiveHint": false }
+        }),
+        json!({
+            "name": "capture_screen",
+            "title": "Capture Screen / Window Screenshot",
+            "description": "Capture primary screen or a matching window title to PNG, returning preview/download URLs and inline image for visual review.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "windowTitle": { "type": "string" },
+                    "maxWidth": { "type": "integer", "minimum": 480, "maximum": 3840 },
+                    "ttlSeconds": { "type": "integer", "minimum": 30, "maximum": 7200 },
+                    "returnImage": { "type": "boolean" }
+                }
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "http_request",
+            "title": "Local / Intranet HTTP Request",
+            "description": "Send an HTTP GET/POST/PUT/DELETE request from the local machine (useful for testing localhost/LAN APIs).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": { "type": "string" },
+                    "method": { "type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"] },
+                    "headers": { "type": "object" },
+                    "body": { "type": "string" },
+                    "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 60 }
                 }
             },
             "annotations": { "destructiveHint": false }

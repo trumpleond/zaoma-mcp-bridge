@@ -1,59 +1,69 @@
-# Gemini MCP Desktop
+# ZaoMa MCP Bridge
 
 <p align="center">
-  <strong>独立、轻量、高颜值的本地项目远程 MCP 桥接桌面客户端（Rust + 原生 WebView2 + OAuth 2.1 + 内置 frpc）</strong>
+  <strong>通用、独立、高颜值的本地项目与终端远程 MCP 桌面桥接客户端（Rust + 原生 WebView2 + OAuth 2.1 + 内置 frpc + SSH/终端 + 屏幕截图）</strong>
 </p>
 
-无需复制粘贴代码！通过自建 `frps + Caddy` 域名隧道与 **OAuth 2.1 + PKCE** 安全鉴权，让 **Gemini 网页端 / Claude / ChatGPT** 等任意支持远程 MCP 的 AI 客户端直接读写、搜索、重构、构建检查你本地 Windows 项目目录中的代码与文件。
+无需复制粘贴代码或反复贴报错日志！通过自建 `frps + Caddy` 域名隧道与 **OAuth 2.1 + PKCE** 安全鉴权，让 **Gemini / Claude / ChatGPT / Cursor** 等任意支持远程 MCP 的 AI 客户端直接连接你本地的 Windows 电脑：既能受沙箱控制地读写项目代码，也能通过可开关的 **类 SSH 终端、后台进程日志、远程 OpenSSH、屏幕截图视觉审查、剪贴板与本机系统检查** 实现全链路自动化调试。
 
 ---
 
 ## 核心特性
 
-- **原生桌面与系统托盘体验**
-  - 纯 Rust 编写，单文件便携运行（约 `4.3 MB`），内存占用低。
-  - 原生 Windows WebView2 + iOS / macOS Settings 风格界面，支持**浅色 / 深色模式**即时切换。
-  - 支持关闭自动最小化到系统托盘、托盘左键一键唤起面板、定时自动停服与到期提醒。
+- **通用定位与原生桌面体验**
+  - 纯 Rust 编写，单文件便携运行（约 `4.4 MB`），低内存占用。
+  - 原生 Windows WebView2 + iOS / macOS Settings 风格界面，统一精致字号与间距，支持**浅色 / 深色模式**即时切换。
+  - 支持关闭最小化到系统托盘、托盘左键一键唤起、定时自动停服与到期提醒。
 - **开箱即用的 OAuth 2.1 安全鉴权**
   - 完整支持 **OAuth 2.1 + PKCE (`S256`)**、Protected Resource Metadata (`/.well-known/oauth-protected-resource`) 与动态客户端注册 **DCR (`/register`)**。
   - 同时兼容 Gemini 网页端、Claude Custom Connector（自动 DCR 或手动 `CLIENT_ID / CLIENT_SECRET`）及其他标准 MCP 客户端。
-  - 首次启动自动生成独立高强度随机凭据，Token 持久化本地存储，切换绑定目录后无需重新授权。
+  - Token 本地持久化保存，热切换绑定项目目录后无需在网页端重新授权。
+- **实时终端 + Windows 多编码兼容**
+  - 内置 **「实时终端」** 栏目：macOS/iTerm2 风格实时回显远端 AI 执行的每一条本地 Shell / 远程 SSH / 后台进程 / 构建质检命令与返回值，也支持直接在客户端输入命令测试。
+  - 全面兼容中文 Windows 编码问题：PowerShell 自动以 UTF-16LE `-EncodedCommand` 注入 UTF-8 (`chcp 65001`、`PYTHONUTF8=1`)，并内置 `MultiByteToWideChar` 自动兜底解码 GBK / ANSI 输出，彻底告别中文路径或终端输出乱码。
+- **分层安全开关 & 放宽目录模式**
+  - 支持 **23 个 MCP 工具** 逐个启用/禁用，并提供「全部开启 / 代码安全 / 仅只读」快捷预设。
+  - 新增 **「放宽目录访问限制」** 开关：开启后可绑定任意盘符或用户主目录，并允许文件工具与终端传入绝对路径跨目录操作；关闭时严格锁定在绑定项目根目录内。
+  - 新增 **「允许读写隐藏文件」** 开关：按需放行 `.env` / `.gitignore` 等配置文件（始终保护 `.git` 内部仓库数据）。
 - **内置 frpc 隧道管理**
-  - 自动探测同级 `frps\frpc.exe` 并以后台无黑框方式托管运行，支持断线状态监测与独立启停。
-  - 随仓附带服务端 Docker Compose 配置模板（`frps` + `Caddy` 自动 HTTPS）。
-- **目录沙箱与 16 个实用工具**
-  - 严格限制路径在当前绑定项目根目录内，拦截路径穿越（`../`）、符号链接逃逸和 `.env` 等隐藏敏感文件写入。
-  - 支持在桌面端细粒度启用 / 禁用任意工具与写入保护策略。
+  - 自动探测同级 `frps\frpc.exe` 并以后台无黑框方式静默托管，随仓附带服务端 `frps + Caddy` Docker Compose 模板。
 
 ---
 
-## 内置 16 个 MCP 工具
+## 内置 23 个 MCP 工具
 
 | 类别 | 工具名称 | 功能说明 |
 | :--- | :--- | :--- |
-| **只读探索** | `list_project_files` | 列出绑定项目目录树与文件大小 |
-| **只读探索** | `search_project_files` | 全文关键词 / 正则表达式检索代码 |
-| **只读探索** | `read_project_file` | 按行号读取单个文件内容 |
+| **只读探索** | `list_project_files` | 列出目录树与文件大小（放宽目录开关开启后支持绝对路径） |
+| **只读探索** | `search_project_files` | 全文关键词 / 正则表达式检索文本文件 |
+| **只读探索** | `read_project_file` | 按行号或字符偏移读取单个文件 |
 | **只读探索** | `read_project_files` | 批量读取多个文件，减少往返次数 |
-| **只读探索** | `get_git_diff` | 查看工作区或暂存区 Git Diff |
-| **只读探索** | `git_history` | 查看最近 Git 提交记录 |
-| **任务协作** | `write_task_note` | 写入或更新 `GEMINI_TASK.md` 协作记录 |
-| **代码写入** | `patch_project_file` | 局部精确替换代码片段（保留原换行格式） |
-| **代码写入** | `write_project_file` | 新建文件或覆写小文件 |
-| **高危操作** | `rename_project_file` | 重命名或移动项目内文件 |
-| **高危操作** | `delete_project_file` | 删除单个项目内文件（可在面板关闭） |
-| **高危操作** | `git_commit` | 执行 `git add` 与 `git commit` |
-| **质量检查** | `run_build_check` | 运行固定质检检查（Node / Cargo / Python 语法检查等） |
-| **文件互通** | `create_download_link` | 生成限时（一次性）文件下载链接 |
-| **文件互通** | `create_upload_link` | 生成限时本地文件上传页面链接 |
-| **文件互通** | `create_preview_link` | 生成 HTML / 图片 / 文本限时网页预览链接 |
+| **只读探索** | `get_git_diff` | 查看工作区与暂存区 Git Diff |
+| **只读探索** | `git_history` | 查看最近 Git 提交历史 |
+| **协作写入** | `write_task_note` | 写入或更新 `GEMINI_TASK.md` 协作备忘 |
+| **代码写入** | `patch_project_file` | 局部精确替换代码片段（保留原有换行符） |
+| **代码写入** | `write_project_file` | 新建或覆写文本文件 |
+| **质量检查** | `run_build_check` | 运行固定构建/质检脚本（Node / Cargo / Python 语法检查） |
+| **终端/SSH** | `run_shell_command` | 执行本地 PowerShell / CMD 命令（类 SSH 终端，支持自定义 cwd 与超时） |
+| **终端/SSH** | `manage_background_process` | 启动、查看列表、读取实时日志、停止后台长期运行进程 |
+| **终端/SSH** | `ssh_exec` | 通过本机 OpenSSH 直连远程 Linux / VPS 执行命令（支持密钥与可选密码） |
+| **系统/截图** | `capture_screen` | 截取主屏幕或指定窗口标题 PNG，直传图片给 AI 视觉审查并生成预览链接 |
+| **系统能力** | `get_system_info` | 查看 OS、CPU/内存、磁盘容量、高占用进程与监听端口 |
+| **系统能力** | `clipboard_rw` | 读取或写入 Windows 系统剪贴板文本 |
+| **系统能力** | `http_request` | 从本机发起 HTTP GET/POST/PUT/DELETE 调试请求（测 localhost/内网 API） |
+| **高危操作** | `rename_project_file` | 重命名或移动文件 |
+| **高危操作** | `delete_project_file` | 删除单个文件 |
+| **高危操作** | `git_commit` | 执行 `git add -A` 与 `git commit` |
+| **文件互通** | `create_download_link` | 生成限时下载链接 |
+| **文件互通** | `create_upload_link` | 生成一次性本地上传链接 |
+| **文件互通** | `create_preview_link` | 生成 HTML / 图片 / 文本限时在线预览链接 |
 
 ---
 
 ## 原理架构
 
 ```text
-Gemini / Claude Web (远程 MCP 客户端)
+Gemini / Claude / ChatGPT Web (远程 MCP 客户端)
         │  HTTPS + OAuth 2.1 Bearer Token (Streamable HTTP: POST /mcp)
         ▼
 Cloudflare DNS / CDN (mcp.yourdomain.com)
@@ -68,10 +78,11 @@ Cloudflare DNS / CDN (mcp.yourdomain.com)
 本地电脑: frps\frpc.exe (由桌面端自动托管启动) ──► 127.0.0.1:8787
         │
         ▼
-本地电脑: gemini-mcp-desktop.exe (OAuth 2.1 鉴权 + 路径沙箱 + 16 个工具)
+本地电脑: zaoma-mcp-bridge.exe (OAuth 2.1 鉴权 + 23 个工具 + 实时终端回显)
         │
-        ▼
-当前绑定的本地项目目录
+        ├─► 本地绑定项目目录 / 放宽后全盘路径
+        ├─► 本地 Shell / 后台服务 / 屏幕截图 / 剪贴板
+        └─► 远程 Linux / VPS (via OpenSSH)
 ```
 
 ---
@@ -80,51 +91,35 @@ Cloudflare DNS / CDN (mcp.yourdomain.com)
 
 ### 1. 服务端部署（VPS + 域名）
 
-将你的域名（如 `mcp.yourdomain.com`）解析到拥有公网 IP 的服务器，然后在服务器上使用仓库 `frps/` 目录中的模板启动 **frps** 与 **Caddy**：
-
-1. 修改 `frps/frps.toml` 中的 `auth.token` 与面板密码，启动 `frps`：
+1. 将域名（如 `mcp.yourdomain.com`）解析到公网服务器 IP。
+2. 编辑 `frps/frps.toml` 中的 `auth.token` 与面板密码，启动 `frps`：
    ```bash
    docker compose -f frps-compose.yaml up -d
    ```
-2. 修改 `frps/Caddyfile` 中的域名为你的域名（反向代理至 `127.0.0.1:18787`），启动 `caddy`：
+3. 编辑 `frps/Caddyfile` 中的域名（反向代理至 `127.0.0.1:18787`），启动 `caddy`：
    ```bash
    docker compose -f caddy-compose.yaml up -d
    ```
-3. 确保服务器防火墙放行 `80/tcp`、`443/tcp`（Caddy HTTPS）和 `7000/tcp`（frps 隧道端口）。
+4. 服务器防火墙放行 `80/tcp`、`443/tcp` 和 `7000/tcp`。
 
 ### 2. 本地客户端配置
 
-1. 前往 [Releases](../../releases) 下载 `gemini-mcp-desktop-windows-x86_64.zip` 并解压到任意独立目录（例如 `D:\soft\gemini-mcp\`），目录结构如下：
+1. 前往 [Releases](../../releases) 下载 `zaoma-mcp-bridge-v1.1.0-windows-x86_64.zip` 并解压到独立目录（例如 `D:\soft\zaoma-mcp-bridge\`）：
    ```text
-   D:\soft\gemini-mcp\
-   ├── gemini-mcp-desktop.exe
+   D:\soft\zaoma-mcp-bridge\
+   ├── zaoma-mcp-bridge.exe
    └── frps\
        └── frpc.exe
    ```
-2. 双击运行 `gemini-mcp-desktop.exe`：
-   - 在 **「概览与连接」** 中点击 **「选择 / 切换」** 绑定你的本地代码项目目录。
-   - 在 **「frpc 内网穿透」** 中填入你的服务器 IP、端口（默认 `7000`）、`auth_token`，以及公网地址（如 `https://mcp.yourdomain.com`）并保存。
-   - 点击左下角 **「启动全部服务」**，看到状态卡片显示 **「运行中」** 与 **「已连接」** 即可。
+2. 运行 `zaoma-mcp-bridge.exe`：
+   - 在 **「概览与连接」** 选择或直接输入绑定项目目录并点击 **「应用」**。
+   - 在 **「frpc 内网穿透」** 配置服务器 IP、端口 `7000`、`auth_token` 与公网域名 `https://mcp.yourdomain.com`。
+   - 点击 **「启动全部服务」**，等待状态卡片显示 **「运行中」** 与 **「已连接」**。
 
 ### 3. 连接 AI 网页端
 
-- **Gemini 网页端**：
-  1. 打开设置 → 关联应用 / 自定义 MCP 服务器，填入 `https://mcp.yourdomain.com/mcp`。
-  2. 点击关联后会跳转到桌面端生成的 OAuth 授权页，输入软件面板中显示的 **登录密码（`LOGIN_PASSWORD`）** 即可完成绑定。
-- **Claude 网页端**：
-  1. 在 Settings → Connectors → **Add custom connector** 填入 `https://mcp.yourdomain.com/mcp`。
-  2. **Sign-in method** 选择 `OAuth`，**OAuth client** 选择 `Automatic registration (DCR)`（或选择 `Your own OAuth client` 并填入桌面端里的 `CLIENT_ID` / `CLIENT_SECRET`）。
-  3. 点击 **Add** 并输入 `LOGIN_PASSWORD` 完成授权。
-
----
-
-## 数据存储与隐私
-
-- 所有配置、OAuth 凭据、已注册客户端与授权 Token 全部保存在程序同级 `gemini-mcp-data\` 目录（若目录只读则回退至 `%APPDATA%\GeminiMcpDesktop`）：
-  - `config.json`：服务端口、绑定目录、安全工具开关与 frpc 配置
-  - `credentials.json`：首次启动自动随机生成的 `client_id`、`client_secret`、`login_password`
-  - `registered-clients.json` & `tokens.json`：DCR 注册信息与 OAuth 令牌
-- 不依赖任何外部账号云端同步或第三方中转服务器，完全自部署、数据本地可控。
+- **Gemini 网页端**：新增自定义 MCP 服务器，填写 `https://mcp.yourdomain.com/mcp`，授权页输入桌面端中的 `LOGIN_PASSWORD`。
+- **Claude 网页端**：Settings → Connectors → **Add custom connector** 填写 `https://mcp.yourdomain.com/mcp`，`Sign-in method` 选择 `OAuth`，`OAuth client` 选择 `Automatic registration (DCR)`（或 `Your own OAuth client` 填入 `CLIENT_ID` / `CLIENT_SECRET`），点击 `Add` 后输入 `LOGIN_PASSWORD` 授权。
 
 ---
 
@@ -133,11 +128,11 @@ Cloudflare DNS / CDN (mcp.yourdomain.com)
 环境要求：Windows 10/11 + Rust 工具链（MSVC）
 
 ```bash
-cargo test --locked
-cargo build --release --locked
+cargo test
+cargo build --release
 ```
 
-编译产物位于 `target\release\gemini-mcp-desktop.exe`，脚本 [build.rs](build.rs) 会在构建时自动生成多分辨率应用图标并嵌入可执行文件。
+产物位于 `target\release\zaoma-mcp-bridge.exe`。
 
 ---
 
