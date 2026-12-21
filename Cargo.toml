@@ -1,0 +1,28 @@
+[package]
+name = "gemini-mcp-desktop"
+version = "1.0.0"
+edition = "2021"
+description = "Standalone native desktop & tray MCP bridge for Gemini with OAuth 2.1, sandboxed project tools, built-in frpc tunnel management, and iOS-style WebView2 UI"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+axum = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hmac = "0.12"
+base64 = "0.22"
+rand = "0.8"
+regex = "1"
+chrono = { version = "0.4", features = ["serde"] }
+url = "2"
+tao = "0.38"
+wry = "0.58"
+tray-icon = "0.28"
+rfd = "0.18"
+arboard = "3"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true

@@ -1,0 +1,12 @@
+serverAddr = "your-server-ip"
+serverPort = 7000
+
+auth.method = "token"
+auth.token = "YOUR_FRPS_TOKEN"
+
+[[proxies]]
+name = "gemini-local-mcp"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8787
+remotePort = 18787

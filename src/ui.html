@@ -1,0 +1,964 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Gemini MCP Desktop</title>
+<style>
+  :root {
+    --bg-app: #f5f6fa;
+    --bg-sidebar: #f5f6fa;
+    --bg-main: #ffffff;
+    --bg-card: #ffffff;
+    --bg-subtle: #f1f3f8;
+    --bg-pill: #ebedf3;
+    --border: rgba(15, 23, 42, 0.08);
+    --divider: rgba(15, 23, 42, 0.07);
+    --text-primary: #18181b;
+    --text-secondary: #64748b;
+    --text-muted: #94a3b8;
+    --blue: #1677ff;
+    --blue-soft: rgba(22, 119, 255, 0.11);
+    --green: #10b981;
+    --green-soft: rgba(16, 185, 129, 0.12);
+    --orange: #f59e0b;
+    --orange-soft: rgba(245, 158, 11, 0.13);
+    --red: #ef4444;
+    --red-soft: rgba(239, 68, 68, 0.12);
+    --switch-off: #d4d4d8;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.03);
+    --shadow-blue: 0 6px 18px rgba(22, 119, 255, 0.25);
+    --font-sans: "Microsoft YaHei UI", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: "Cascadia Code", "Consolas", "SFMono-Regular", monospace;
+  }
+
+  html.dark {
+    --bg-app: #0c0e14;
+    --bg-sidebar: #11131b;
+    --bg-main: #151822;
+    --bg-card: #1b1f2c;
+    --bg-subtle: #232838;
+    --bg-pill: #232838;
+    --border: rgba(255, 255, 255, 0.08);
+    --divider: rgba(255, 255, 255, 0.07);
+    --text-primary: #f1f5f9;
+    --text-secondary: #94a3b8;
+    --text-muted: #64748b;
+    --blue: #2f88ff;
+    --blue-soft: rgba(47, 136, 255, 0.16);
+    --green: #34d399;
+    --green-soft: rgba(52, 211, 153, 0.15);
+    --orange: #fbbf24;
+    --orange-soft: rgba(251, 191, 36, 0.15);
+    --red: #f87171;
+    --red-soft: rgba(248, 113, 113, 0.15);
+    --switch-off: #3f3f46;
+    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.28);
+    --shadow-blue: 0 6px 18px rgba(47, 136, 255, 0.30);
+  }
+
+  * { box-sizing: border-box; user-select: none; }
+  input, textarea, code, .selectable { user-select: text; }
+
+  body {
+    margin: 0;
+    height: 100vh;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    background: var(--bg-app);
+    color: var(--text-primary);
+    display: flex;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Custom slim iOS scrollbar */
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.35); border-radius: 999px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.55); }
+
+  /* Sidebar */
+  .sidebar {
+    width: 248px;
+    flex-shrink: 0;
+    background: var(--bg-sidebar);
+    border-right: 1px solid var(--border);
+    padding: 16px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 2px 4px;
+  }
+
+  .brand-icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    background: linear-gradient(135deg, #2563eb 0%, #1677ff 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    box-shadow: 0 4px 10px rgba(22, 119, 255, 0.28);
+    flex-shrink: 0;
+  }
+
+  .brand-title { font-size: 15px; font-weight: 700; letter-spacing: -0.2px; }
+  .brand-badge {
+    margin-left: auto;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--green-soft);
+    color: var(--green);
+  }
+
+  /* 2x2 Metric Tiles (KeyVault style) */
+  .stat-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .stat-tile {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    padding: 10px 11px;
+    box-shadow: var(--shadow-sm);
+    cursor: pointer;
+    transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+  }
+  .stat-tile:hover { transform: translateY(-1px); }
+  .stat-tile.active-blue {
+    background: linear-gradient(135deg, #1d7fff 0%, #1677ff 100%);
+    border-color: transparent;
+    color: #fff;
+    box-shadow: var(--shadow-blue);
+  }
+  .stat-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+  .stat-icon {
+    width: 24px; height: 24px; border-radius: 7px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .stat-tile.active-blue .stat-icon { background: rgba(255, 255, 255, 0.20); color: #fff; }
+  .stat-val { font-size: 16px; font-weight: 700; letter-spacing: -0.3px; }
+  .stat-lbl { font-size: 11.5px; color: var(--text-secondary); font-weight: 500; }
+  .stat-tile.active-blue .stat-lbl { color: rgba(255, 255, 255, 0.88); }
+
+  /* Nav menu */
+  .nav-list { display: flex; flex-direction: column; gap: 4px; flex: 1; }
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 11px;
+    border-radius: 11px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-primary);
+    cursor: pointer;
+    border: 1px solid transparent;
+    transition: background 0.12s ease;
+  }
+  .nav-item:hover { background: var(--bg-subtle); }
+  .nav-item.active {
+    background: var(--bg-card);
+    border-color: var(--border);
+    box-shadow: var(--shadow-sm);
+    color: var(--blue);
+    font-weight: 600;
+  }
+  .nav-dot {
+    margin-left: auto;
+    width: 7px; height: 7px; border-radius: 999px;
+    background: var(--text-muted);
+  }
+  .nav-dot.green { background: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
+  .nav-dot.orange { background: var(--orange); }
+  .nav-dot.red { background: var(--red); }
+
+  /* Sidebar footer */
+  .sidebar-footer { display: flex; flex-direction: column; gap: 7px; }
+  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+
+  /* Main content */
+  .main {
+    flex: 1;
+    background: var(--bg-main);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .topbar {
+    padding: 16px 24px 12px;
+    border-bottom: 1px solid var(--divider);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+  .page-title { font-size: 19px; font-weight: 700; letter-spacing: -0.3px; }
+  .page-sub { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
+
+  .toast {
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: var(--green-soft);
+    color: var(--green);
+    opacity: 0;
+    transform: translateY(-4px);
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .toast.err { background: var(--red-soft); color: var(--red); }
+
+  .scroll-area {
+    flex: 1;
+    overflow-y: auto;
+    padding: 18px 24px 24px;
+  }
+
+  /* Cards & iOS Grouped List */
+  .card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 15px 17px;
+    box-shadow: var(--shadow-sm);
+    margin-bottom: 14px;
+  }
+  .card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+  }
+  .card-title { font-size: 13.5px; font-weight: 700; }
+
+  .ios-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 0;
+    border-bottom: 1px solid var(--divider);
+  }
+  .ios-row:last-child { border-bottom: none; padding-bottom: 2px; }
+  .ios-row:first-child { padding-top: 2px; }
+
+  .row-label { font-size: 12px; color: var(--text-secondary); margin-bottom: 2px; }
+  .row-value { font-family: var(--font-mono); font-size: 12.5px; color: var(--text-primary); word-break: break-all; }
+
+  /* Buttons */
+  .btn {
+    border: none;
+    outline: none;
+    cursor: pointer;
+    font-family: var(--font-sans);
+    font-size: 12.5px;
+    font-weight: 600;
+    border-radius: 10px;
+    padding: 8px 13px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    transition: opacity 0.14s ease, transform 0.1s ease, background 0.14s ease;
+  }
+  .btn:active { transform: scale(0.98); }
+  .btn-primary { background: var(--blue); color: #fff; box-shadow: 0 2px 8px rgba(22, 119, 255, 0.22); }
+  .btn-primary:hover { opacity: 0.92; }
+  .btn-soft { background: var(--blue-soft); color: var(--blue); }
+  .btn-soft.copied { background: var(--green-soft); color: var(--green); }
+  .btn-danger-soft { background: var(--red-soft); color: var(--red); }
+  .btn-ghost { background: var(--bg-subtle); color: var(--text-primary); border: 1px solid var(--border); }
+  .btn-sm { padding: 5px 11px; font-size: 12px; border-radius: 8px; }
+  .w-full { width: 100%; }
+
+  /* Inputs */
+  .input-row { display: flex; gap: 8px; align-items: center; }
+  .input {
+    width: 100%;
+    font-family: var(--font-sans);
+    font-size: 12.5px;
+    color: var(--text-primary);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 8px 11px;
+    outline: none;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  .input.mono { font-family: var(--font-mono); }
+  .input:focus {
+    border-color: var(--blue);
+    box-shadow: 0 0 0 3px var(--blue-soft);
+    background: var(--bg-card);
+  }
+
+  .form-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  .field-label { display: block; font-size: 12px; color: var(--text-secondary); margin-bottom: 5px; font-weight: 500; }
+
+  /* Apple iOS Pill Toggle Switch */
+  .switch {
+    position: relative;
+    width: 42px;
+    height: 24px;
+    border-radius: 999px;
+    background: var(--switch-off);
+    cursor: pointer;
+    transition: background 0.2s ease;
+    flex-shrink: 0;
+  }
+  .switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+    transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .switch.on { background: #34c759; }
+  .switch.on::after { transform: translateX(18px); }
+
+  /* Segmented Control (KeyVault style) */
+  .segmented {
+    display: inline-flex;
+    background: var(--bg-pill);
+    padding: 3px;
+    border-radius: 10px;
+    gap: 2px;
+  }
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 11px;
+    border-radius: 7.5px;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+  .seg-btn.active {
+    background: var(--bg-card);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-sm);
+  }
+
+  /* Category Badges */
+  .pill {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+  .pill-read { background: var(--green-soft); color: var(--green); }
+  .pill-write { background: var(--orange-soft); color: var(--orange); }
+  .pill-danger { background: var(--red-soft); color: var(--red); }
+  .pill-info { background: var(--blue-soft); color: var(--blue); }
+
+  /* Chips */
+  .chip-wrap { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    padding: 3px 8px;
+    border-radius: 7px;
+    color: var(--text-primary);
+  }
+  .chip-x { cursor: pointer; color: var(--text-muted); font-weight: 700; }
+  .chip-x:hover { color: var(--red); }
+
+  /* Logs */
+  .log-box {
+    background: #0f172a;
+    color: #e2e8f0;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.55;
+    padding: 14px;
+    border-radius: 13px;
+    height: calc(100vh - 135px);
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-all;
+    border: 1px solid var(--border);
+    user-select: text;
+  }
+
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-icon">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+      </div>
+      <div class="brand-title">MCP Bridge</div>
+      <span class="brand-badge">OAuth 2.1</span>
+    </div>
+
+    <div class="stat-grid">
+      <div id="tile-mcp" class="stat-tile active-blue" onclick="switchTab('overview')">
+        <div class="stat-top">
+          <div class="stat-icon">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-5"/></svg>
+          </div>
+          <span class="stat-val" id="stat-mcp-val">--</span>
+        </div>
+        <div class="stat-lbl">MCP 服务</div>
+      </div>
+
+      <div id="tile-frpc" class="stat-tile" onclick="switchTab('tunnel')">
+        <div class="stat-top">
+          <div class="stat-icon" style="background:var(--green-soft);color:var(--green)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12h14"/><path d="M12 5l7 7-7 7"/></svg>
+          </div>
+          <span class="stat-val" id="stat-frpc-val">--</span>
+        </div>
+        <div class="stat-lbl">frpc 隧道</div>
+      </div>
+
+      <div class="stat-tile" onclick="switchTab('security')">
+        <div class="stat-top">
+          <div class="stat-icon" style="background:var(--orange-soft);color:var(--orange)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          </div>
+          <span class="stat-val" id="stat-tools-val">16/16</span>
+        </div>
+        <div class="stat-lbl">可用工具</div>
+      </div>
+
+      <div class="stat-tile" onclick="switchTab('security')">
+        <div class="stat-top">
+          <div class="stat-icon" style="background:var(--blue-soft);color:var(--blue)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+          </div>
+          <span class="stat-val" id="stat-timer-val">--</span>
+        </div>
+        <div class="stat-lbl">自动停服</div>
+      </div>
+    </div>
+
+    <div class="nav-list">
+      <div class="nav-item active" data-tab="overview" onclick="switchTab('overview')">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
+        <span>概览与连接</span>
+        <span id="dot-mcp" class="nav-dot"></span>
+      </div>
+      <div class="nav-item" data-tab="tunnel" onclick="switchTab('tunnel')">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="M12 12v9"/><path d="m8 17 4 4 4-4"/></svg>
+        <span>frpc 内网穿透</span>
+        <span id="dot-frpc" class="nav-dot"></span>
+      </div>
+      <div class="nav-item" data-tab="security" onclick="switchTab('security')">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        <span>安全与工具权限</span>
+      </div>
+      <div class="nav-item" data-tab="logs" onclick="switchTab('logs')">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        <span>实时运行日志</span>
+      </div>
+    </div>
+
+    <div class="sidebar-footer">
+      <button id="main-power-btn" class="btn btn-primary w-full" onclick="togglePower()">启动全部服务</button>
+      <div class="btn-row">
+        <button class="btn btn-ghost btn-sm" onclick="sendAction('hide_to_tray')">最小化托盘</button>
+        <button id="theme-btn" class="btn btn-ghost btn-sm" onclick="toggleTheme()">深色外观</button>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <div id="header-title" class="page-title">概览与连接</div>
+        <div id="header-sub" class="page-sub">适用 Gemini / Claude / ChatGPT 等所有远程 MCP 客户端</div>
+      </div>
+      <div id="toast" class="toast">已保存</div>
+    </header>
+
+    <div class="scroll-area">
+      <!-- Tab 1: Overview -->
+      <section id="tab-overview">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">当前绑定项目目录</div>
+            <span id="mcp-port-pill" class="pill pill-info">127.0.0.1:8787</span>
+          </div>
+          <div class="input-row">
+            <input id="inp-project-dir" class="input mono" readonly placeholder="请选择本地项目目录..." />
+            <button class="btn btn-primary" style="flex-shrink:0" onclick="sendAction('pick_project')">选择 / 切换</button>
+          </div>
+          <div style="font-size:11.5px;color:var(--text-secondary);margin-top:8px;">
+            切换目录后自动无感热重启 MCP，无需在 Gemini / Claude 网页端重新授权绑定。
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">远程 MCP 绑定凭据</div>
+            <button class="btn btn-ghost btn-sm" onclick="toggleSecretMask()">显示 / 隐藏密码</button>
+          </div>
+          <div class="ios-row">
+            <div>
+              <div class="row-label">MCP 服务器网址</div>
+              <div id="val-url" class="row-value"></div>
+            </div>
+            <button class="btn btn-soft btn-sm" onclick="copyField(this, 'url')">复制</button>
+          </div>
+          <div class="ios-row">
+            <div>
+              <div class="row-label">登录密码 (LOGIN_PASSWORD)</div>
+              <div id="val-pwd" class="row-value"></div>
+            </div>
+            <button class="btn btn-soft btn-sm" onclick="copyField(this, 'pwd')">复制</button>
+          </div>
+          <div class="ios-row">
+            <div>
+              <div class="row-label">客户端 ID (CLIENT_ID)</div>
+              <div id="val-cid" class="row-value"></div>
+            </div>
+            <button class="btn btn-soft btn-sm" onclick="copyField(this, 'cid')">复制</button>
+          </div>
+          <div class="ios-row">
+            <div>
+              <div class="row-label">客户端密钥 (CLIENT_SECRET)</div>
+              <div id="val-csec" class="row-value"></div>
+            </div>
+            <button class="btn btn-soft btn-sm" onclick="copyField(this, 'csec')">复制</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 2: frpc Tunnel -->
+      <section id="tab-tunnel" class="hidden">
+        <div class="card">
+          <div class="ios-row">
+            <div>
+              <div style="font-size:13.5px;font-weight:600">启用内置 frpc 内网穿透</div>
+              <div class="row-label">由程序直接静默托管 frpc.exe，无黑框窗口</div>
+            </div>
+            <div id="sw-frpc-enabled" class="switch" onclick="toggleBool('frpc_enabled')"></div>
+          </div>
+          <div class="ios-row">
+            <div>
+              <div style="font-size:13.5px;font-weight:600">随 MCP 服务自动启停</div>
+              <div class="row-label">启动/停止 MCP 时联动拉起或关闭隧道</div>
+            </div>
+            <div id="sw-frpc-auto" class="switch" onclick="toggleBool('frpc_auto')"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">服务器与域名参数</div>
+            <span id="tunnel-status-pill" class="pill pill-info">已停止</span>
+          </div>
+          <div class="form-grid">
+            <div>
+              <label class="field-label">公网域名 (PUBLIC_URL)</label>
+              <input id="f-public-url" class="input mono" />
+            </div>
+            <div>
+              <label class="field-label">本地 MCP 端口</label>
+              <input id="f-local-port" type="number" class="input mono" />
+            </div>
+            <div>
+              <label class="field-label">frps 服务器 IP</label>
+              <input id="f-server-addr" class="input mono" />
+            </div>
+            <div>
+              <label class="field-label">frps 通信端口</label>
+              <input id="f-server-port" type="number" class="input mono" />
+            </div>
+            <div>
+              <label class="field-label">认证 Token</label>
+              <input id="f-auth-token" type="password" class="input mono" />
+            </div>
+            <div>
+              <label class="field-label">服务器映射端口 (remotePort)</label>
+              <input id="f-remote-port" type="number" class="input mono" />
+            </div>
+            <div>
+              <label class="field-label">隧道名称</label>
+              <input id="f-proxy-name" class="input mono" />
+            </div>
+            <div>
+              <label class="field-label">frpc.exe 路径</label>
+              <div class="input-row">
+                <input id="f-frpc-path" class="input mono" />
+                <button class="btn btn-ghost btn-sm" style="flex-shrink:0" onclick="sendAction('pick_frpc')">浏览</button>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:14px;">
+            <button class="btn btn-primary" onclick="saveTunnelAndRestart()">保存配置并重启隧道</button>
+            <button class="btn btn-danger-soft" onclick="sendAction('stop_frpc')">停止隧道</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 3: Security & Tools -->
+      <section id="tab-security" class="hidden">
+        <div class="card">
+          <div class="ios-row">
+            <div>
+              <div style="font-size:13.5px;font-weight:600">关闭窗口时最小化到系统托盘</div>
+              <div class="row-label">点右上角 × 不退出程序，点击托盘图标可随时呼出</div>
+            </div>
+            <div id="sw-min-tray" class="switch" onclick="toggleBool('min_tray')"></div>
+          </div>
+          <div class="ios-row">
+            <div>
+              <div style="font-size:13.5px;font-weight:600">放行项目根及非隐藏子目录纯文本写入</div>
+              <div class="row-label">允许直接修改根目录代码文件（依然拦截 .env/.git 与二进制）</div>
+            </div>
+            <div id="sw-allow-root" class="switch" onclick="toggleBool('allow_root')"></div>
+          </div>
+          <div class="ios-row">
+            <div>
+              <div style="font-size:13.5px;font-weight:600">自动停服时长（分钟，0 为关闭定时）</div>
+              <div class="row-label">超时自动停止 MCP 与隧道，防止长期无人看管暴露</div>
+            </div>
+            <input id="f-auto-stop" type="number" min="0" max="1440" class="input mono" style="width:92px;text-align:center" onchange="saveAutoStop()" />
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="segmented" id="tool-filter-seg">
+              <button class="seg-btn active" onclick="setToolFilter('all', this)">全部</button>
+              <button class="seg-btn" onclick="setToolFilter('只读', this)">只读</button>
+              <button class="seg-btn" onclick="setToolFilter('写入', this)">写入</button>
+              <button class="seg-btn" onclick="setToolFilter('高危', this)">高危</button>
+              <button class="seg-btn" onclick="setToolFilter('互通', this)">互通</button>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-ghost btn-sm" onclick="sendAction('set_tools_preset', {preset:'all'})">全部开启</button>
+              <button class="btn btn-ghost btn-sm" onclick="sendAction('set_tools_preset', {preset:'readonly'})">仅只读</button>
+            </div>
+          </div>
+          <div id="tools-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">允许写入的文件后缀</div>
+          </div>
+          <div id="ext-chips" class="chip-wrap"></div>
+          <div class="input-row">
+            <input id="inp-new-ext" class="input mono" style="max-width:160px" placeholder="输入后缀如 .lua" />
+            <button class="btn btn-soft btn-sm" onclick="addExt()">添加后缀</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 4: Logs -->
+      <section id="tab-logs" class="hidden">
+        <div style="display:flex;justify-content:flex-end;margin-bottom:10px;">
+          <button class="btn btn-ghost btn-sm" onclick="sendAction('clear_logs')">清空日志</button>
+        </div>
+        <div id="log-box" class="log-box"></div>
+      </section>
+    </div>
+  </main>
+
+<script>
+let state = null;
+let currentTab = 'overview';
+let toolFilter = 'all';
+let maskSecrets = true;
+let dirtyTunnelFields = false;
+
+const TAB_META = {
+  overview: ['概览与连接', '适用 Gemini / Claude / ChatGPT 等所有远程 MCP 客户端'],
+  tunnel: ['frpc 内网穿透', '内置静默管理 frpc.exe，直连甲骨文服务端'],
+  security: ['安全与工具权限', '动态开关 16 个工具、白名单后缀与自动停服策略'],
+  logs: ['实时运行日志', '同步记录 MCP 工具调用、OAuth 授权与 frpc 隧道状态']
+};
+
+function sendAction(action, payload = {}) {
+  const msg = JSON.stringify({ action, ...payload });
+  try {
+    fetch('/api', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: msg,
+    }).catch(() => {
+      if (window.ipc && window.ipc.postMessage) {
+        window.ipc.postMessage(msg);
+      }
+    });
+  } catch (e) {
+    if (window.ipc && window.ipc.postMessage) {
+      window.ipc.postMessage(msg);
+    }
+  }
+}
+
+function switchTab(tab) {
+  currentTab = tab;
+  document.querySelectorAll('.nav-item').forEach(el => {
+    el.classList.toggle('active', el.dataset.tab === tab);
+  });
+  ['overview', 'tunnel', 'security', 'logs'].forEach(t => {
+    document.getElementById('tab-' + t).classList.toggle('hidden', t !== tab);
+  });
+  document.getElementById('header-title').textContent = TAB_META[tab][0];
+  document.getElementById('header-sub').textContent = TAB_META[tab][1];
+  if (tab === 'logs') {
+    const box = document.getElementById('log-box');
+    box.scrollTop = box.scrollHeight;
+  }
+}
+
+function toggleTheme() {
+  const isDark = document.documentElement.classList.toggle('dark');
+  document.getElementById('theme-btn').textContent = isDark ? '浅色外观' : '深色外观';
+}
+
+function togglePower() {
+  if (!state) return;
+  sendAction(state.mcpRunning ? 'stop_all' : 'start_all');
+}
+
+function toggleSecretMask() {
+  maskSecrets = !maskSecrets;
+  renderCredentials();
+}
+
+function copyField(btn, key) {
+  if (!state) return;
+  const map = {
+    url: state.mcpUrl,
+    pwd: state.credentials.loginPassword,
+    cid: state.credentials.clientId,
+    csec: state.credentials.clientSecret,
+  };
+  sendAction('copy', { text: map[key] || '' });
+  const orig = btn.textContent;
+  btn.textContent = '已复制 ✓';
+  btn.classList.add('copied');
+  setTimeout(() => { btn.textContent = orig; btn.classList.remove('copied'); }, 1600);
+}
+
+function toggleBool(key) {
+  if (!state) return;
+  const cfg = structuredClone(state.config);
+  if (key === 'frpc_enabled') cfg.frpc.enabled = !cfg.frpc.enabled;
+  if (key === 'frpc_auto') cfg.frpc.auto_start_with_mcp = !cfg.frpc.auto_start_with_mcp;
+  if (key === 'min_tray') cfg.minimize_to_tray_on_close = !cfg.minimize_to_tray_on_close;
+  if (key === 'allow_root') cfg.allow_all_non_hidden_text_files = !cfg.allow_all_non_hidden_text_files;
+  sendAction('save_config', { config: cfg });
+}
+
+function saveAutoStop() {
+  if (!state) return;
+  const val = Math.max(0, Math.min(1440, parseInt(document.getElementById('f-auto-stop').value || '0', 10) || 0));
+  const cfg = structuredClone(state.config);
+  cfg.auto_stop_minutes = val;
+  sendAction('save_config', { config: cfg });
+}
+
+function saveTunnelAndRestart() {
+  if (!state) return;
+  const cfg = structuredClone(state.config);
+  cfg.public_url = document.getElementById('f-public-url').value.trim();
+  cfg.port = parseInt(document.getElementById('f-local-port').value || '8787', 10) || 8787;
+  cfg.frpc.server_addr = document.getElementById('f-server-addr').value.trim();
+  cfg.frpc.server_port = parseInt(document.getElementById('f-server-port').value || '7000', 10) || 7000;
+  cfg.frpc.auth_token = document.getElementById('f-auth-token').value;
+  cfg.frpc.remote_port = parseInt(document.getElementById('f-remote-port').value || '18787', 10) || 18787;
+  cfg.frpc.proxy_name = document.getElementById('f-proxy-name').value.trim();
+  cfg.frpc.frpc_path = document.getElementById('f-frpc-path').value.trim();
+  dirtyTunnelFields = false;
+  sendAction('save_and_restart_tunnel', { config: cfg });
+}
+
+function setToolFilter(cat, btn) {
+  toolFilter = cat;
+  document.querySelectorAll('#tool-filter-seg .seg-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  renderToolsList();
+}
+
+function toggleTool(name, currentlyEnabled) {
+  sendAction('toggle_tool', { name, enabled: !currentlyEnabled });
+}
+
+function addExt() {
+  if (!state) return;
+  let ext = document.getElementById('inp-new-ext').value.trim().toLowerCase();
+  if (!ext) return;
+  if (!ext.startsWith('.')) ext = '.' + ext;
+  const cfg = structuredClone(state.config);
+  if (!cfg.writable_extensions.includes(ext)) {
+    cfg.writable_extensions.push(ext);
+    sendAction('save_config', { config: cfg });
+  }
+  document.getElementById('inp-new-ext').value = '';
+}
+
+function removeExt(ext) {
+  if (!state) return;
+  const cfg = structuredClone(state.config);
+  cfg.writable_extensions = cfg.writable_extensions.filter(e => e !== ext);
+  sendAction('save_config', { config: cfg });
+}
+
+function renderCredentials() {
+  if (!state) return;
+  const mask = s => maskSecrets ? '••••••••••••' + (s.slice(-4) || '') : s;
+  document.getElementById('val-url').textContent = state.mcpUrl;
+  document.getElementById('val-pwd').textContent = mask(state.credentials.loginPassword);
+  document.getElementById('val-cid').textContent = state.credentials.clientId;
+  document.getElementById('val-csec').textContent = mask(state.credentials.clientSecret);
+}
+
+function renderToolsList() {
+  if (!state) return;
+  const wrap = document.getElementById('tools-list');
+  const disabled = new Set(state.config.disabled_tools || []);
+  const pillClass = cat => {
+    if (cat === '只读') return 'pill-read';
+    if (cat === '高危') return 'pill-danger';
+    if (cat === '写入' || cat === '协作') return 'pill-write';
+    return 'pill-info';
+  };
+  const items = state.allTools.filter(t => {
+    if (toolFilter === 'all') return true;
+    if (toolFilter === '写入') return t.cat === '写入' || t.cat === '协作' || t.cat === '质检';
+    return t.cat === toolFilter;
+  });
+  wrap.innerHTML = items.map(t => {
+    const on = !disabled.has(t.name);
+    return `
+      <div class="ios-row">
+        <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+          <span class="pill ${pillClass(t.cat)}">${t.cat}</span>
+          <span style="font-size:13px;font-weight:500">${t.desc}</span>
+          <code style="font-family:var(--font-mono);font-size:11.5px;color:var(--text-secondary)">${t.name}</code>
+        </div>
+        <div class="switch ${on ? 'on' : ''}" onclick="toggleTool('${t.name}', ${on})"></div>
+      </div>`;
+  }).join('');
+}
+
+let toastTimer = null;
+function showToast(msg, isErr) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = 'toast show' + (isErr ? ' err' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+}
+
+window.__onRustState = function(next) {
+  const prevToast = state && state.toastSeq;
+  state = next;
+
+  // Status tiles & sidebar dots
+  const tileMcp = document.getElementById('tile-mcp');
+  tileMcp.classList.toggle('active-blue', state.mcpRunning);
+  document.getElementById('stat-mcp-val').textContent = state.mcpStatusLabel;
+  document.getElementById('stat-frpc-val').textContent = state.frpcStatusLabel;
+  document.getElementById('stat-tools-val').textContent = `${state.enabledToolsCount}/${state.allTools.length}`;
+  document.getElementById('stat-timer-val').textContent = state.countdownText;
+
+  document.getElementById('dot-mcp').className = 'nav-dot ' + state.mcpDot;
+  document.getElementById('dot-frpc').className = 'nav-dot ' + state.frpcDot;
+
+  const pwr = document.getElementById('main-power-btn');
+  if (state.mcpRunning) {
+    pwr.textContent = '停止全部服务';
+    pwr.className = 'btn btn-danger-soft w-full';
+  } else {
+    pwr.textContent = '启动全部服务';
+    pwr.className = 'btn btn-primary w-full';
+  }
+
+  document.getElementById('mcp-port-pill').textContent = `127.0.0.1:${state.config.port}`;
+  document.getElementById('inp-project-dir').value = state.config.project_dir || '';
+  renderCredentials();
+
+  // Tunnel tab
+  document.getElementById('sw-frpc-enabled').classList.toggle('on', state.config.frpc.enabled);
+  document.getElementById('sw-frpc-auto').classList.toggle('on', state.config.frpc.auto_start_with_mcp);
+  const tPill = document.getElementById('tunnel-status-pill');
+  tPill.textContent = state.frpcStatusLabel;
+  tPill.className = 'pill ' + (state.frpcDot === 'green' ? 'pill-read' : state.frpcDot === 'red' ? 'pill-danger' : 'pill-info');
+
+  if (!dirtyTunnelFields) {
+    document.getElementById('f-public-url').value = state.config.public_url;
+    document.getElementById('f-local-port').value = state.config.port;
+    document.getElementById('f-server-addr').value = state.config.frpc.server_addr;
+    document.getElementById('f-server-port').value = state.config.frpc.server_port;
+    document.getElementById('f-auth-token').value = state.config.frpc.auth_token;
+    document.getElementById('f-remote-port').value = state.config.frpc.remote_port;
+    document.getElementById('f-proxy-name').value = state.config.frpc.proxy_name;
+    document.getElementById('f-frpc-path').value = state.config.frpc.frpc_path;
+  }
+
+  // Security tab
+  document.getElementById('sw-min-tray').classList.toggle('on', state.config.minimize_to_tray_on_close);
+  document.getElementById('sw-allow-root').classList.toggle('on', state.config.allow_all_non_hidden_text_files);
+  if (document.activeElement !== document.getElementById('f-auto-stop')) {
+    document.getElementById('f-auto-stop').value = state.config.auto_stop_minutes;
+  }
+  renderToolsList();
+
+  document.getElementById('ext-chips').innerHTML = state.config.writable_extensions
+    .map(ext => `<span class="chip">${ext}<span class="chip-x" onclick="removeExt('${ext}')">×</span></span>`)
+    .join('');
+
+  // Logs
+  const logBox = document.getElementById('log-box');
+  const nearBottom = logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 40;
+  logBox.textContent = state.logsText || '(暂无运行日志)';
+  if (nearBottom) logBox.scrollTop = logBox.scrollHeight;
+
+  if (state.toastMsg && state.toastSeq !== prevToast) {
+    showToast(state.toastMsg, state.toastErr);
+  }
+};
+
+['f-public-url','f-local-port','f-server-addr','f-server-port','f-auth-token','f-remote-port','f-proxy-name','f-frpc-path'].forEach(id => {
+  document.getElementById(id).addEventListener('input', () => { dirtyTunnelFields = true; });
+});
+
+window.addEventListener('DOMContentLoaded', () => sendAction('init'));
+if (document.readyState !== 'loading') sendAction('init');
+</script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+/target/
+/gemini-mcp-data/
+/target/release/gemini-mcp-data/
+/frps/frpc.exe
+*.tmp-*
+credentials.json
+tokens.json
+registered-clients.json
+frpc.generated.toml
+config.json
