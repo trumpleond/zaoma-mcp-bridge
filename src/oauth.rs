@@ -70,6 +70,12 @@ impl OAuthState {
         }
         let now = now_ms();
         let mut store = self.token_store.lock().unwrap();
+        if !store.access_tokens.contains_key(token) {
+            let disk = crate::config::load_token_store(&self.data_dir);
+            if disk.access_tokens.contains_key(token) {
+                *store = disk;
+            }
+        }
         if let Some(rec) = store.access_tokens.get(token) {
             if rec.expires_at > now {
                 return true;

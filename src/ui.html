@@ -581,6 +581,11 @@
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
         <span>安全与工具权限</span>
       </div>
+      <div class="nav-item" data-tab="skills" onclick="switchTab('skills')">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+        <span>本地技能</span>
+        <span id="nav-skills-cnt" style="margin-left:auto;font-size:11px;color:var(--text-secondary);font-weight:600">--</span>
+      </div>
       <div class="nav-item" data-tab="term" onclick="switchTab('term')">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m7 10 3 3-3 3"/><line x1="12" y1="16" x2="17" y2="16"/></svg>
         <span>实时终端</span>
@@ -659,6 +664,16 @@
               <div id="val-csec" class="row-value"></div>
             </div>
             <button class="btn btn-soft btn-sm" onclick="copyField(this, 'csec')">复制</button>
+          </div>
+          <div class="ios-row">
+            <div style="min-width:0;flex:1">
+              <div class="row-label">直连 API Token（适用 Muse / 脚本免 OAuth Bearer 请求头）</div>
+              <div id="val-pat" class="row-value"></div>
+            </div>
+            <div style="display:flex;gap:6px;flex-shrink:0">
+              <button class="btn btn-soft btn-sm" onclick="copyField(this, 'pat')">复制 Token</button>
+              <button class="btn btn-ghost btn-sm" onclick="sendAction('regen_api_token')">重置</button>
+            </div>
           </div>
         </div>
       </section>
@@ -779,6 +794,7 @@
               <button class="seg-btn" onclick="setToolFilter('写入', this)">写入</button>
               <button class="seg-btn" onclick="setToolFilter('终端', this)">终端/SSH</button>
               <button class="seg-btn" onclick="setToolFilter('系统', this)">系统/截图</button>
+              <button class="seg-btn" onclick="setToolFilter('技能', this)">技能</button>
               <button class="seg-btn" onclick="setToolFilter('高危', this)">高危</button>
               <button class="seg-btn" onclick="setToolFilter('互通', this)">互通</button>
             </div>
@@ -800,6 +816,38 @@
             <input id="inp-new-ext" class="input mono" style="max-width:160px" placeholder="输入后缀如 .lua" />
             <button class="btn btn-soft btn-sm" onclick="addExt()">添加后缀</button>
           </div>
+        </div>
+      </section>
+
+      <!-- Tab 3.5: Local Skills -->
+      <section id="tab-skills" class="hidden">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">本地技能扫描目录</div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-ghost btn-sm" onclick="sendAction('refresh_skills')">刷新扫描</button>
+              <button class="btn btn-primary btn-sm" onclick="sendAction('pick_skill_dir')">添加目录</button>
+            </div>
+          </div>
+          <div id="skill-dir-chips" class="chip-wrap"></div>
+          <div class="input-row">
+            <input id="inp-new-skill-dir" class="input mono" placeholder="手动输入技能根目录，如 C:\Users\...\skills" onkeydown="if(event.key==='Enter')addSkillDir()" />
+            <button class="btn btn-soft btn-sm" style="flex-shrink:0" onclick="addSkillDir()">添加</button>
+          </div>
+          <div class="setting-desc" style="margin-top:8px;">
+            网页端 AI 通过 list_local_skills 与 read_local_skill 读取启用技能的 SKILL.md，并在本地终端执行（自动屏蔽读取 config.json 等密钥文件）。
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">已发现的本地技能</div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-ghost btn-sm" onclick="sendAction('set_skills_preset', {preset:'all'})">全部开启</button>
+              <button class="btn btn-ghost btn-sm" onclick="sendAction('set_skills_preset', {preset:'none'})">全部关闭</button>
+            </div>
+          </div>
+          <div id="skills-list"></div>
         </div>
       </section>
 
@@ -845,9 +893,10 @@ let maskSecrets = true;
 let dirtyTunnelFields = false;
 
 const TAB_META = {
-  overview: ['概览与连接', '适用 Gemini / Claude / ChatGPT / Cursor 等所有远程 MCP 客户端'],
+  overview: ['概览与连接', '适用 Gemini / Claude / ChatGPT / Muse / Cursor 等所有远程客户端'],
   tunnel: ['frpc 内网穿透', '内置静默管理 frpc.exe，直连自定义 VPS 服务端'],
   security: ['安全与工具权限', '动态开关全部工具、目录沙箱策略、SSH 终端与截图权限'],
+  skills: ['本地技能', '将本机已安装的 SKILL.md 技能开放给远端 AI 按需调用'],
   term: ['实时终端', '实时回显远端 AI 执行的 Shell / SSH 命令与编码自动兼容结果'],
   logs: ['实时运行日志', '同步记录 MCP 工具调用、OAuth 授权与 frpc 隧道状态']
 };
@@ -876,7 +925,7 @@ function switchTab(tab) {
   document.querySelectorAll('.nav-item').forEach(el => {
     el.classList.toggle('active', el.dataset.tab === tab);
   });
-  ['overview', 'tunnel', 'security', 'term', 'logs'].forEach(t => {
+  ['overview', 'tunnel', 'security', 'skills', 'term', 'logs'].forEach(t => {
     document.getElementById('tab-' + t).classList.toggle('hidden', t !== tab);
   });
   document.getElementById('header-title').textContent = TAB_META[tab][0];
@@ -927,6 +976,7 @@ function copyField(btn, key) {
     pwd: state.credentials.loginPassword,
     cid: state.credentials.clientId,
     csec: state.credentials.clientSecret,
+    pat: state.apiToken || '',
   };
   sendAction('copy', { text: map[key] || '' });
   const orig = btn.textContent;
@@ -975,6 +1025,8 @@ function setToolFilter(cat, btn) {
   document.querySelectorAll('#tool-filter-seg .seg-btn').forEach(b => b.classList.remove('active'));
   btn.classList.add('active');
   renderToolsList();
+  renderSkillsPanel();
+  document.getElementById('nav-skills-cnt').textContent = `${state.enabledSkillsCount || 0}/${(state.skillsList || []).length}`;
 }
 
 function toggleTool(name, currentlyEnabled) {
@@ -1008,6 +1060,52 @@ function renderCredentials() {
   document.getElementById('val-pwd').textContent = mask(state.credentials.loginPassword);
   document.getElementById('val-cid').textContent = state.credentials.clientId;
   document.getElementById('val-csec').textContent = mask(state.credentials.clientSecret);
+  document.getElementById('val-pat').textContent = mask(state.apiToken || '');
+}
+
+function addSkillDir() {
+  const inp = document.getElementById('inp-new-skill-dir');
+  const p = inp.value.trim();
+  if (!p) return;
+  sendAction('add_skill_dir', { path: p });
+  inp.value = '';
+}
+
+function toggleSkill(name, currentlyEnabled) {
+  sendAction('toggle_skill', { name, enabled: !currentlyEnabled });
+}
+
+function renderSkillsPanel() {
+  if (!state) return;
+  const dirs = state.config.skill_dirs || [];
+  document.getElementById('skill-dir-chips').innerHTML = dirs.length
+    ? dirs.map(d => {
+        const enc = encodeURIComponent(d);
+        return `<span class="chip">${d}<span class="chip-x" onclick="sendAction('remove_skill_dir', {path: decodeURIComponent('${enc}')})">×</span></span>`;
+      }).join('')
+    : '<span class="setting-desc">未配置技能目录</span>';
+
+  const list = state.skillsList || [];
+  const wrap = document.getElementById('skills-list');
+  if (!list.length) {
+    wrap.innerHTML = '<div class="setting-desc" style="padding:8px 0;">未在扫描目录发现 SKILL.md 技能文件夹。</div>';
+    return;
+  }
+  wrap.innerHTML = list.map(s => {
+    const shortDesc = (s.description || '无描述').slice(0, 90) + ((s.description || '').length > 90 ? '...' : '');
+    const encName = encodeURIComponent(s.name);
+    return `
+      <div class="ios-row">
+        <div style="min-width:0;flex:1">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="tool-desc">${s.name}</span>
+            <span class="pill pill-info">${s.scriptCount || 0} 脚本</span>
+          </div>
+          <div class="setting-desc">${shortDesc}</div>
+        </div>
+        <div class="switch ${s.enabled ? 'on' : ''}" onclick="toggleSkill(decodeURIComponent('${encName}'), ${s.enabled})"></div>
+      </div>`;
+  }).join('');
 }
 
 function renderToolsList() {
@@ -1108,6 +1206,8 @@ window.__onRustState = function(next) {
     document.getElementById('f-auto-stop').value = state.config.auto_stop_minutes;
   }
   renderToolsList();
+  renderSkillsPanel();
+  document.getElementById('nav-skills-cnt').textContent = `${state.enabledSkillsCount || 0}/${(state.skillsList || []).length}`;
 
   document.getElementById('ext-chips').innerHTML = state.config.writable_extensions
     .map(ext => `<span class="chip">${ext}<span class="chip-x" onclick="removeExt('${ext}')">×</span></span>`)

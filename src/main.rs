@@ -5,6 +5,7 @@ mod frpc_mgr;
 mod mcp_server;
 mod oauth;
 mod sandbox;
+mod skills;
 mod tools;
 mod ui;
 

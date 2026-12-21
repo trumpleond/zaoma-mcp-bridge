@@ -152,6 +152,8 @@ impl ToolEngine {
             "clipboard_rw" => self.tool_clipboard_rw(args),
             "capture_screen" => self.tool_capture_screen(args),
             "http_request" => self.tool_http_request(args),
+            "list_local_skills" => self.tool_list_local_skills(),
+            "read_local_skill" => self.tool_read_local_skill(args),
             "create_download_link" => self.tool_create_download_link(args),
             "create_upload_link" => self.tool_create_upload_link(args),
             "create_preview_link" => self.tool_create_preview_link(args),
@@ -1306,6 +1308,25 @@ try {{
         Ok(parsed)
     }
 
+    fn tool_list_local_skills(&self) -> Result<Value, String> {
+        let cfg = self.config.read().unwrap().clone();
+        Ok(crate::skills::list_enabled_skills_json(&cfg))
+    }
+
+    fn tool_read_local_skill(&self, args: &Value) -> Result<Value, String> {
+        let name = args
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or("name is required")?;
+        let max_chars = args
+            .get("maxChars")
+            .and_then(Value::as_u64)
+            .unwrap_or(50_000)
+            .clamp(500, 100_000) as usize;
+        let cfg = self.config.read().unwrap().clone();
+        crate::skills::read_skill_detail(&cfg, name, max_chars)
+    }
+
     fn tool_create_download_link(&self, args: &Value) -> Result<Value, String> {
         let file_path = args.get("filePath").and_then(Value::as_str).ok_or("filePath is required")?;
         let ttl = args.get("ttlSeconds").and_then(Value::as_i64).unwrap_or(600).clamp(30, 3600);
@@ -2284,6 +2305,30 @@ fn all_tool_schemas() -> Vec<Value> {
                 "properties": {
                     "filePath": { "type": "string" },
                     "ttlSeconds": { "type": "integer", "minimum": 30, "maximum": 7200 }
+                }
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "list_local_skills",
+            "title": "List Local Installed Skills",
+            "description": "Discover locally installed AI skills (SKILL.md catalog) enabled on this Windows PC.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "read_local_skill",
+            "title": "Read Local Skill Instructions",
+            "description": "Load the full SKILL.md manual and script paths for a named local skill so it can be run via run_shell_command.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string" },
+                    "maxChars": { "type": "integer", "minimum": 500, "maximum": 100000 }
                 }
             },
             "annotations": { "readOnlyHint": true }

@@ -316,7 +316,7 @@ mod tests {
             logger,
         );
         let list = engine.list_tool_definitions();
-        assert_eq!(list.len(), 23);
+        assert_eq!(list.len(), 25);
 
         // Traversal blocked
         let trav = engine.call_tool("read_project_file", &json!({ "filePath": "../secret.txt" }));
@@ -337,7 +337,7 @@ mod tests {
 
         // Disable tool works dynamically
         cfg.write().unwrap().disabled_tools.insert("delete_project_file".into());
-        assert_eq!(engine.list_tool_definitions().len(), 22);
+        assert_eq!(engine.list_tool_definitions().len(), 24);
         let del = engine.call_tool("delete_project_file", &json!({ "filePath": "dy.py" }));
         assert_eq!(del.get("isError").and_then(Value::as_bool), Some(true));
 

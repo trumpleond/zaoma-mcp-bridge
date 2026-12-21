@@ -1,6 +1,6 @@
 [package]
 name = "zaoma-mcp-bridge"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "Universal native Rust desktop & tray MCP bridge (ZaoMa MCP Bridge) with OAuth 2.1, SSH/terminal tools, screen capture, relaxed directory mode, built-in frpc tunnel, and iOS-style WebView2 UI"
 

@@ -59,6 +59,8 @@ struct AppController {
     logs: Arc<Mutex<VecDeque<String>>>,
     term_logs: Arc<Mutex<VecDeque<String>>>,
     term_fn: Arc<dyn Fn(&str) + Send + Sync>,
+    discovered_skills: Vec<crate::skills::SkillSummary>,
+    api_token: String,
 
     auto_stop_deadline: Option<Instant>,
     next_remind_at: Option<Instant>,
@@ -71,8 +73,13 @@ struct AppController {
 impl AppController {
     fn new(data_dir: PathBuf, proxy: EventLoopProxy<AppEvent>) -> Self {
         migrate_legacy_files_if_needed(&data_dir);
-        let cfg = load_or_init_config(&data_dir);
+        let mut cfg = load_or_init_config(&data_dir);
+        if crate::skills::init_default_skill_dirs_if_empty(&mut cfg) {
+            let _ = save_config(&data_dir, &cfg);
+        }
         let credentials = load_or_create_credentials(&data_dir);
+        let api_token = ensure_api_token(&data_dir, false);
+        let discovered_skills = crate::skills::discover_local_skills(&cfg);
         let shared_cfg = Arc::new(RwLock::new(cfg.clone()));
         let logs: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::with_capacity(250)));
         let term_logs: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::with_capacity(120)));
@@ -116,6 +123,8 @@ impl AppController {
             logs,
             term_logs,
             term_fn,
+            discovered_skills,
+            api_token,
             auto_stop_deadline: None,
             next_remind_at: None,
             toast_msg: None,
@@ -354,9 +363,30 @@ impl AppController {
             .map(|(m, e)| (m.clone(), *e))
             .unwrap_or_default();
 
+        let skills_meta: Vec<Value> = self
+            .discovered_skills
+            .iter()
+            .map(|s| {
+                json!({
+                    "name": s.name,
+                    "description": s.description,
+                    "skillDir": s.skill_dir,
+                    "sourceRoot": s.source_root,
+                    "scriptCount": s.script_count,
+                    "enabled": !cfg.disabled_skills.contains(&s.name),
+                })
+            })
+            .collect();
+        let enabled_skills_count = self
+            .discovered_skills
+            .iter()
+            .filter(|s| !cfg.disabled_skills.contains(&s.name))
+            .count();
+
         json!({
             "config": cfg,
             "credentials": self.credentials,
+            "apiToken": self.api_token,
             "mcpUrl": format!("{}/mcp", cfg.public_url.trim_end_matches('/')),
             "mcpRunning": mcp_running,
             "mcpStatusLabel": mcp_label,
@@ -366,6 +396,8 @@ impl AppController {
             "countdownText": countdown_text,
             "enabledToolsCount": enabled_count,
             "allTools": tools_meta,
+            "skillsList": skills_meta,
+            "enabledSkillsCount": enabled_skills_count,
             "logsText": logs_text,
             "termText": term_text,
             "toastMsg": toast_msg,
@@ -586,6 +618,83 @@ pub fn run_app(data_dir: PathBuf) {
                         }
                         "clear_term" => {
                             ctrl.term_logs.lock().unwrap().clear();
+                            ctrl.push_state(&webview);
+                        }
+                        "regen_api_token" => {
+                            ctrl.api_token = ensure_api_token(&ctrl.data_dir, true);
+                            ctrl.set_toast("已重新生成直连 API Token（立即生效）", false);
+                            ctrl.push_state(&webview);
+                        }
+                        "refresh_skills" => {
+                            let cfg = ctrl.shared_cfg.read().unwrap().clone();
+                            ctrl.discovered_skills = crate::skills::discover_local_skills(&cfg);
+                            ctrl.set_toast(format!("已刷新 {} 个本地技能", ctrl.discovered_skills.len()), false);
+                            ctrl.push_state(&webview);
+                        }
+                        "toggle_skill" => {
+                            if let (Some(name), Some(enabled)) = (msg.name, msg.enabled) {
+                                let mut cfg = ctrl.shared_cfg.read().unwrap().clone();
+                                if enabled {
+                                    cfg.disabled_skills.remove(&name);
+                                } else {
+                                    cfg.disabled_skills.insert(name);
+                                }
+                                ctrl.persist_config(cfg);
+                            }
+                            ctrl.push_state(&webview);
+                        }
+                        "set_skills_preset" => {
+                            let mut cfg = ctrl.shared_cfg.read().unwrap().clone();
+                            match msg.preset.as_deref() {
+                                Some("all") => cfg.disabled_skills.clear(),
+                                Some("none") => {
+                                    for s in &ctrl.discovered_skills {
+                                        cfg.disabled_skills.insert(s.name.clone());
+                                    }
+                                }
+                                _ => {}
+                            }
+                            ctrl.persist_config(cfg);
+                            ctrl.set_toast("本地技能权限已更新", false);
+                            ctrl.push_state(&webview);
+                        }
+                        "add_skill_dir" => {
+                            if let Some(p) = msg.path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                                if std::path::Path::new(&p).is_dir() {
+                                    let mut cfg = ctrl.shared_cfg.read().unwrap().clone();
+                                    if !cfg.skill_dirs.iter().any(|x| x.eq_ignore_ascii_case(&p)) {
+                                        cfg.skill_dirs.push(p);
+                                        ctrl.persist_config(cfg.clone());
+                                    }
+                                    ctrl.discovered_skills = crate::skills::discover_local_skills(&cfg);
+                                    ctrl.set_toast("已添加技能扫描目录", false);
+                                } else {
+                                    ctrl.set_toast("目录不存在", true);
+                                }
+                            }
+                            ctrl.push_state(&webview);
+                        }
+                        "remove_skill_dir" => {
+                            if let Some(p) = msg.path {
+                                let mut cfg = ctrl.shared_cfg.read().unwrap().clone();
+                                cfg.skill_dirs.retain(|x| !x.eq_ignore_ascii_case(&p));
+                                ctrl.persist_config(cfg.clone());
+                                ctrl.discovered_skills = crate::skills::discover_local_skills(&cfg);
+                                ctrl.set_toast("已移除技能扫描目录", false);
+                            }
+                            ctrl.push_state(&webview);
+                        }
+                        "pick_skill_dir" => {
+                            if let Some(folder) = rfd::FileDialog::new().set_title("选择本地技能扫描目录").pick_folder() {
+                                let p = folder.to_string_lossy().to_string();
+                                let mut cfg = ctrl.shared_cfg.read().unwrap().clone();
+                                if !cfg.skill_dirs.iter().any(|x| x.eq_ignore_ascii_case(&p)) {
+                                    cfg.skill_dirs.push(p);
+                                    ctrl.persist_config(cfg.clone());
+                                }
+                                ctrl.discovered_skills = crate::skills::discover_local_skills(&cfg);
+                                ctrl.set_toast("已添加技能扫描目录", false);
+                            }
                             ctrl.push_state(&webview);
                         }
                         "run_term_cmd" => {
@@ -828,4 +937,31 @@ fn make_tray_icon(dot_rgb: (u8, u8, u8)) -> Icon {
     let size = 32u32;
     let rgba = render_squircle_rgba(size, Some(dot_rgb));
     Icon::from_rgba(rgba, size, size).expect("tray icon rgba")
+}
+
+fn ensure_api_token(data_dir: &PathBuf, regenerate: bool) -> String {
+    let mut store = crate::config::load_token_store(data_dir);
+    let now = crate::oauth::now_ms();
+    if regenerate {
+        store.access_tokens.retain(|_, rec| rec.client_id != "direct_api_token");
+    } else if let Some((tok, _)) = store
+        .access_tokens
+        .iter()
+        .find(|(_, rec)| rec.client_id == "direct_api_token" && rec.expires_at > now)
+    {
+        return tok.clone();
+    }
+
+    let tok = format!("zaoma_pat_{}", crate::config::random_base64url(24));
+    store.access_tokens.insert(
+        tok.clone(),
+        crate::config::TokenRecord {
+            client_id: "direct_api_token".to_string(),
+            scope: "mcp:tools".to_string(),
+            created_at: now,
+            expires_at: now + crate::oauth::ACCESS_TOKEN_TTL_MS,
+        },
+    );
+    let _ = crate::config::save_token_store(data_dir, &store);
+    tok
 }

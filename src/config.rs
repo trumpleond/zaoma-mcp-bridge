@@ -29,6 +29,8 @@ pub const ALL_TOOLS: &[(&str, &str, &str)] = &[
     ("create_download_link", "生成限时下载链接", "互通"),
     ("create_upload_link", "生成一次性上传链接", "互通"),
     ("create_preview_link", "生成限时预览链接", "互通"),
+    ("list_local_skills", "列出本机已安装的本地技能", "技能"),
+    ("read_local_skill", "读取指定技能 SKILL.md 与脚本路径", "技能"),
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,6 +91,8 @@ pub struct AppConfig {
     pub writable_prefixes: Vec<String>,
     pub writable_extensions: Vec<String>,
     pub disabled_tools: HashSet<String>,
+    pub skill_dirs: Vec<String>,
+    pub disabled_skills: HashSet<String>,
     pub frpc: FrpcConfig,
 }
 
@@ -122,6 +126,8 @@ impl Default for AppConfig {
             .map(String::from)
             .collect(),
             disabled_tools: HashSet::new(),
+            skill_dirs: Vec::new(),
+            disabled_skills: HashSet::new(),
             frpc: FrpcConfig::default(),
         }
     }

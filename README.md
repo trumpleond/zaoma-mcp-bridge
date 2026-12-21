@@ -21,16 +21,17 @@
 - **实时终端 + Windows 多编码兼容**
   - 内置 **「实时终端」** 栏目：macOS/iTerm2 风格实时回显远端 AI 执行的每一条本地 Shell / 远程 SSH / 后台进程 / 构建质检命令与返回值，也支持直接在客户端输入命令测试。
   - 全面兼容中文 Windows 编码问题：PowerShell 自动以 UTF-16LE `-EncodedCommand` 注入 UTF-8 (`chcp 65001`、`PYTHONUTF8=1`)，并内置 `MultiByteToWideChar` 自动兜底解码 GBK / ANSI 输出，彻底告别中文路径或终端输出乱码。
-- **分层安全开关 & 放宽目录模式**
-  - 支持 **23 个 MCP 工具** 逐个启用/禁用，并提供「全部开启 / 代码安全 / 仅只读」快捷预设。
-  - 新增 **「放宽目录访问限制」** 开关：开启后可绑定任意盘符或用户主目录，并允许文件工具与终端传入绝对路径跨目录操作；关闭时严格锁定在绑定项目根目录内。
-  - 新增 **「允许读写隐藏文件」** 开关：按需放行 `.env` / `.gitignore` 等配置文件（始终保护 `.git` 内部仓库数据）。
+- **分层安全开关 & 本地技能调度**
+  - 支持 **25 个 MCP 工具** 逐个启用/禁用，并提供「全部开启 / 代码安全 / 仅只读」快捷预设。
+  - 新增 **「本地技能」** 面板：自动扫描本机 `.gemini/config/skills`、`.agents/skills`、`.codex/skills` 中的 `SKILL.md`，支持一键开关任意技能，远端 AI 可通过 `list_local_skills` + `read_local_skill` 按需加载并结合终端执行（自动屏蔽读取 `config.json` 等密钥文件）。
+  - 凭据面板新增 **「直连 API Token」**（支持一键复制与重置），方便 Muse / CLI / 脚本客户端免 OAuth 弹窗直接通过 `Authorization: Bearer <token>` 接入。
+  - 新增 **「放宽目录访问限制」** 与 **「允许读写隐藏文件」** 开关。
 - **内置 frpc 隧道管理**
   - 自动探测同级 `frps\frpc.exe` 并以后台无黑框方式静默托管，随仓附带服务端 `frps + Caddy` Docker Compose 模板。
 
 ---
 
-## 内置 23 个 MCP 工具
+## 内置 25 个 MCP 工具
 
 | 类别 | 工具名称 | 功能说明 |
 | :--- | :--- | :--- |
@@ -57,6 +58,8 @@
 | **文件互通** | `create_download_link` | 生成限时下载链接 |
 | **文件互通** | `create_upload_link` | 生成一次性本地上传链接 |
 | **文件互通** | `create_preview_link` | 生成 HTML / 图片 / 文本限时在线预览链接 |
+| **本地技能** | `list_local_skills` | 列出本机已启用的本地 `SKILL.md` 技能目录清单 |
+| **本地技能** | `read_local_skill` | 读取指定技能 `SKILL.md` 使用说明与脚本路径（自动屏蔽敏感密钥文件） |
 
 ---
 
