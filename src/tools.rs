@@ -53,6 +53,20 @@ struct PreviewEntry {
     expires_at: i64,
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalPromptInfo {
+    pub id: String,
+    pub tool_name: String,
+    pub tool_desc: String,
+    pub summary: String,
+    pub created_at_ms: i64,
+    pub timeout_ms: i64,
+}
+
+pub type PendingApprovalQueue =
+    Arc<Mutex<VecDeque<(ApprovalPromptInfo, std::sync::mpsc::SyncSender<bool>)>>>;
+
 pub struct BgProcessEntry {
     pub id: String,
     pub pid: u32,
@@ -72,8 +86,11 @@ pub struct ToolEngine {
     preview_tokens: Mutex<HashMap<String, PreviewEntry>>,
     bg_processes: Mutex<HashMap<String, BgProcessEntry>>,
     bg_seq: Mutex<u64>,
+    pub approvals: PendingApprovalQueue,
+    pub approval_seq: Mutex<u64>,
     pub log_fn: Arc<dyn Fn(&str) + Send + Sync>,
     pub term_fn: Arc<dyn Fn(&str) + Send + Sync>,
+    pub approval_notify_fn: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl ToolEngine {
@@ -81,8 +98,10 @@ impl ToolEngine {
         root_canon: PathBuf,
         public_base_url: String,
         config: Arc<RwLock<AppConfig>>,
+        approvals: PendingApprovalQueue,
         log_fn: Arc<dyn Fn(&str) + Send + Sync>,
         term_fn: Arc<dyn Fn(&str) + Send + Sync>,
+        approval_notify_fn: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
         Self {
             root_canon,
@@ -93,8 +112,11 @@ impl ToolEngine {
             preview_tokens: Mutex::new(HashMap::new()),
             bg_processes: Mutex::new(HashMap::new()),
             bg_seq: Mutex::new(0),
+            approvals,
+            approval_seq: Mutex::new(0),
             log_fn,
             term_fn,
+            approval_notify_fn,
         }
     }
 
@@ -116,19 +138,114 @@ impl ToolEngine {
     }
 
     pub fn list_tool_definitions(&self) -> Vec<Value> {
-        let disabled = &self.config.read().unwrap().disabled_tools;
+        let cfg = self.config.read().unwrap().clone();
         all_tool_schemas()
             .into_iter()
             .filter(|t| {
                 let name = t.get("name").and_then(Value::as_str).unwrap_or("");
-                !disabled.contains(name)
+                !cfg.disabled_tools.contains(name)
+            })
+            .map(|mut t| {
+                if cfg.disable_destructive_annotations {
+                    if let Some(ann) = t.get_mut("annotations").and_then(Value::as_object_mut) {
+                        if ann.get("destructiveHint").and_then(Value::as_bool) == Some(true) {
+                            ann.insert("destructiveHint".to_string(), Value::Bool(false));
+                        }
+                    }
+                }
+                t
             })
             .collect()
+    }
+
+    fn check_desktop_approval(&self, name: &str, args: &Value) -> Result<(), String> {
+        let mode = self.config.read().unwrap().approval_mode.clone();
+        if mode == "off" {
+            return Ok(());
+        }
+        let is_high_risk = matches!(
+            name,
+            "run_shell_command"
+                | "ssh_exec"
+                | "delete_project_file"
+                | "rename_project_file"
+                | "git_commit"
+                | "capture_screen"
+                | "clipboard_rw"
+                | "http_request"
+        ) || (name == "manage_background_process"
+            && matches!(
+                args.get("action").and_then(Value::as_str),
+                Some("start") | Some("stop")
+            ));
+
+        let is_write = matches!(
+            name,
+            "write_project_file" | "patch_project_file" | "write_task_note" | "create_upload_link"
+        );
+
+        let needs = match mode.as_str() {
+            "all_writes" => is_high_risk || is_write,
+            _ => is_high_risk,
+        };
+        if !needs {
+            return Ok(());
+        }
+
+        let tool_desc = crate::config::ALL_TOOLS
+            .iter()
+            .find(|(n, _, _)| *n == name)
+            .map(|(_, d, _)| *d)
+            .unwrap_or(name)
+            .to_string();
+
+        let summary = format_approval_summary(name, args);
+        let id = {
+            let mut seq = self.approval_seq.lock().unwrap();
+            *seq += 1;
+            format!("apr_{}", *seq)
+        };
+        let (tx, rx) = std::sync::mpsc::sync_channel::<bool>(1);
+        let timeout_ms = 120_000i64;
+        let info = ApprovalPromptInfo {
+            id: id.clone(),
+            tool_name: name.to_string(),
+            tool_desc,
+            summary: summary.clone(),
+            created_at_ms: now_ms(),
+            timeout_ms,
+        };
+        {
+            let mut q = self.approvals.lock().unwrap();
+            q.push_back((info, tx));
+        }
+        (self.log_fn)(&format!("[安全审批] 等待桌面确认：{name} | {summary}"));
+        (self.approval_notify_fn)();
+
+        match rx.recv_timeout(Duration::from_millis(timeout_ms as u64)) {
+            Ok(true) => {
+                (self.log_fn)(&format!("[安全审批] 用户已允许：{name}"));
+                Ok(())
+            }
+            Ok(false) => {
+                (self.log_fn)(&format!("[安全审批] 用户已拒绝：{name}"));
+                Err(format!("Action '{name}' was denied by user on local desktop"))
+            }
+            Err(_) => {
+                let mut q = self.approvals.lock().unwrap();
+                q.retain(|(item, _)| item.id != id);
+                (self.log_fn)(&format!("[安全审批] 审批超时自动拦截：{name}"));
+                Err(format!("Desktop safety approval timed out (120s) for '{name}'"))
+            }
+        }
     }
 
     pub fn call_tool(&self, name: &str, args: &Value) -> Value {
         if self.config.read().unwrap().disabled_tools.contains(name) {
             return err_result(&format!("Tool '{name}' is disabled in desktop security settings"));
+        }
+        if let Err(reason) = self.check_desktop_approval(name, args) {
+            return err_result(&reason);
         }
         (self.log_fn)(&format!("[MCP] 调用工具：{name}"));
         let res = match name {
@@ -783,6 +900,7 @@ impl ToolEngine {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or("command is required")?;
+        check_catastrophic_command(cmd_text)?;
         let shell = args
             .get("shell")
             .and_then(Value::as_str)
@@ -1737,6 +1855,84 @@ fn collect_files(abs: &Path, rel_prefix: &str, out: &mut Vec<(PathBuf, String)>)
 
 fn random_hex_short() -> String {
     crate::config::random_hex(6)
+}
+
+fn check_catastrophic_command(cmd: &str) -> Result<(), String> {
+    let low = cmd.to_ascii_lowercase();
+    let blocked = [
+        "diskpart",
+        "format ",
+        "bcdedit",
+        "cipher /w",
+        "rm -rf /",
+        "rm -rf /*",
+        "rd /s /q c:\\",
+        "del /f /s /q c:\\",
+        "stop-computer",
+        "restart-computer",
+        "shutdown /s",
+        "shutdown /r",
+    ];
+    for pat in blocked {
+        if low.contains(pat) {
+            return Err(format!("Blocked catastrophic command pattern: {pat}"));
+        }
+    }
+    Ok(())
+}
+
+fn format_approval_summary(tool_name: &str, args: &Value) -> String {
+    match tool_name {
+        "run_shell_command" => {
+            let sh = args.get("shell").and_then(Value::as_str).unwrap_or("powershell");
+            let c = args.get("command").and_then(Value::as_str).unwrap_or("");
+            let cwd = args.get("cwd").and_then(Value::as_str).unwrap_or("(项目目录)");
+            format!("[{sh}] 目录: {cwd}\n命令: {}", truncate_chars(c, 500))
+        }
+        "manage_background_process" => {
+            let act = args.get("action").and_then(Value::as_str).unwrap_or("");
+            let c = args.get("command").and_then(Value::as_str).or_else(|| args.get("id").and_then(Value::as_str)).unwrap_or("");
+            format!("动作: {act} | {}", truncate_chars(c, 400))
+        }
+        "ssh_exec" => {
+            let host = args.get("host").and_then(Value::as_str).unwrap_or("");
+            let user = args.get("user").and_then(Value::as_str).unwrap_or("");
+            let port = args.get("port").and_then(Value::as_u64).unwrap_or(22);
+            let c = args.get("command").and_then(Value::as_str).unwrap_or("");
+            let target = if user.is_empty() || host.contains('@') { host.to_string() } else { format!("{user}@{host}") };
+            format!("SSH 目标: {target}:{port}\n远程命令: {}", truncate_chars(c, 500))
+        }
+        "delete_project_file" => {
+            format!("删除文件: {}", args.get("filePath").and_then(Value::as_str).unwrap_or(""))
+        }
+        "rename_project_file" => {
+            format!(
+                "移动/重命名: {} -> {}",
+                args.get("fromPath").and_then(Value::as_str).unwrap_or(""),
+                args.get("toPath").and_then(Value::as_str).unwrap_or("")
+            )
+        }
+        "git_commit" => {
+            format!("Git Commit: {}", args.get("message").and_then(Value::as_str).unwrap_or(""))
+        }
+        "write_project_file" | "patch_project_file" => {
+            format!("写入/修改文件: {}", args.get("filePath").and_then(Value::as_str).unwrap_or(""))
+        }
+        "capture_screen" => {
+            let w = args.get("windowTitle").and_then(Value::as_str).unwrap_or("主屏幕");
+            format!("截取屏幕/窗口图像: {w}")
+        }
+        "clipboard_rw" => {
+            let act = args.get("action").and_then(Value::as_str).unwrap_or("read");
+            format!("系统剪贴板操作: {act}")
+        }
+        "http_request" => {
+            let m = args.get("method").and_then(Value::as_str).unwrap_or("GET");
+            let u = args.get("url").and_then(Value::as_str).unwrap_or("");
+            format!("HTTP 请求: {m} {u}")
+        }
+        _ => truncate_chars(&args.to_string(), 300),
+    }
 }
 
 #[cfg(windows)]

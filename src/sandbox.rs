@@ -195,6 +195,23 @@ pub fn resolve_existing_path(root_canon: &Path, rel_input: &str, allow_root: boo
     Ok((target_canon, rel))
 }
 
+pub fn is_protected_secret_path(path: &Path) -> bool {
+    let norm = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    if norm.contains("/zaoma-mcp-data/") || norm.ends_with("/zaoma-mcp-data")
+        || norm.contains("/gemini-mcp-data/") || norm.ends_with("/gemini-mcp-data")
+        || norm.contains("/.ssh/") || norm.ends_with("/.ssh")
+    {
+        return true;
+    }
+    let fname = path.file_name().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+    if (norm.contains("/.gemini/config/skills/") || norm.contains("/.agents/skills/") || norm.contains("/.codex/skills/"))
+        && matches!(fname.as_str(), "config.json" | "credentials.json" | "tokens.json" | ".env" | "secrets.json")
+    {
+        return true;
+    }
+    false
+}
+
 pub fn is_git_internal_segment(path_str: &str) -> bool {
     path_str
         .replace('\\', "/")
@@ -228,6 +245,9 @@ pub fn resolve_existing_path_cfg(
         return Err(format!("Path not found: {trimmed}"));
     }
     let canon = strip_win_prefix(&fs::canonicalize(&candidate).map_err(|e| format!("Invalid path: {e}"))?);
+    if is_protected_secret_path(&canon) {
+        return Err("Access denied: protected credentials/SSH/data path cannot be read or modified via file tools".to_string());
+    }
     let disp = if let Ok(rel) = canon.strip_prefix(root_canon) {
         let s = rel.to_string_lossy().replace('\\', "/");
         if s.is_empty() { ".".to_string() } else { s }
@@ -272,6 +292,9 @@ pub fn resolve_writable_target(
         } else {
             root_canon.join(raw_p)
         };
+        if is_protected_secret_path(&candidate) {
+            return Err("Access denied: protected credentials/SSH/data path cannot be modified".to_string());
+        }
         if !cfg.allow_hidden_files {
             if let Some(fname) = candidate.file_name().and_then(|s| s.to_str()) {
                 if fname.starts_with('.') {

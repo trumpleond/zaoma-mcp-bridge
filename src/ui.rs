@@ -1,10 +1,11 @@
 use crate::config::{
-    load_or_create_credentials, load_or_init_config, migrate_legacy_files_if_needed, save_config,
-    AppConfig, Credentials, ALL_TOOLS,
+    load_or_create_credentials, load_or_init_config, load_token_store, migrate_legacy_files_if_needed,
+    save_config, save_token_store, AppConfig, Credentials, TokenStore, ALL_TOOLS,
 };
 use crate::frpc_mgr::{FrpcManager, TunnelStatus};
 use crate::mcp_server::{McpServerController, McpStatus};
 use crate::sandbox::validate_project_directory;
+use crate::tools::PendingApprovalQueue;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -26,6 +27,7 @@ pub enum AppEvent {
     Tray(TrayIconEvent),
     Menu(MenuEvent),
     Ipc(String),
+    ApprovalNeeded,
     Tick,
 }
 
@@ -48,11 +50,18 @@ struct IpcMessage {
     command: Option<String>,
     #[serde(default)]
     shell: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    allow: Option<bool>,
 }
 
 struct AppController {
     data_dir: PathBuf,
     shared_cfg: Arc<RwLock<AppConfig>>,
+    shared_tokens: Arc<Mutex<TokenStore>>,
+    approvals: PendingApprovalQueue,
+    approval_notify_fn: Arc<dyn Fn() + Send + Sync>,
     credentials: Credentials,
     mcp: McpServerController,
     frpc: FrpcManager,
@@ -78,7 +87,9 @@ impl AppController {
             let _ = save_config(&data_dir, &cfg);
         }
         let credentials = load_or_create_credentials(&data_dir);
-        let api_token = ensure_api_token(&data_dir, false);
+        let shared_tokens = Arc::new(Mutex::new(load_token_store(&data_dir)));
+        let api_token = ensure_api_token(&data_dir, &shared_tokens, false);
+        let approvals: PendingApprovalQueue = Arc::new(Mutex::new(VecDeque::new()));
         let discovered_skills = crate::skills::discover_local_skills(&cfg);
         let shared_cfg = Arc::new(RwLock::new(cfg.clone()));
         let logs: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::with_capacity(250)));
@@ -99,7 +110,7 @@ impl AppController {
         });
 
         let term_ref = Arc::clone(&term_logs);
-        let proxy_term = proxy;
+        let proxy_term = proxy.clone();
         let term_fn: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |block: &str| {
             {
                 let mut q = term_ref.lock().unwrap();
@@ -111,12 +122,20 @@ impl AppController {
             let _ = proxy_term.send_event(AppEvent::Tick);
         });
 
+        let proxy_appr = proxy;
+        let approval_notify_fn: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = proxy_appr.send_event(AppEvent::ApprovalNeeded);
+        });
+
         let mcp = McpServerController::new(Arc::clone(&log_fn)).expect("Tokio runtime init failed");
         let frpc = FrpcManager::new(log_fn);
 
         let mut ctrl = Self {
             data_dir,
             shared_cfg,
+            shared_tokens,
+            approvals,
+            approval_notify_fn,
             credentials,
             mcp,
             frpc,
@@ -179,7 +198,14 @@ impl AppController {
 
     fn start_all(&mut self) {
         let cfg = self.shared_cfg.read().unwrap().clone();
-        match self.mcp.start(self.data_dir.clone(), Arc::clone(&self.shared_cfg), Arc::clone(&self.term_fn)) {
+        match self.mcp.start(
+            self.data_dir.clone(),
+            Arc::clone(&self.shared_cfg),
+            Arc::clone(&self.shared_tokens),
+            Arc::clone(&self.approvals),
+            Arc::clone(&self.term_fn),
+            Arc::clone(&self.approval_notify_fn),
+        ) {
             Ok(()) => {
                 self.reset_timers();
                 if cfg.frpc.enabled && cfg.frpc.auto_start_with_mcp {
@@ -227,7 +253,14 @@ impl AppController {
                 cfg.project_dir = canon.to_string_lossy().to_string();
                 self.persist_config(cfg);
                 if matches!(self.mcp.get_status(), McpStatus::Running) {
-                    if let Err(e) = self.mcp.start(self.data_dir.clone(), Arc::clone(&self.shared_cfg), Arc::clone(&self.term_fn)) {
+                    if let Err(e) = self.mcp.start(
+                        self.data_dir.clone(),
+                        Arc::clone(&self.shared_cfg),
+                        Arc::clone(&self.shared_tokens),
+                        Arc::clone(&self.approvals),
+                        Arc::clone(&self.term_fn),
+                        Arc::clone(&self.approval_notify_fn),
+                    ) {
                         self.set_toast(e, true);
                     } else {
                         self.set_toast("已切换项目目录并热重启 MCP", false);
@@ -383,10 +416,33 @@ impl AppController {
             .filter(|s| !cfg.disabled_skills.contains(&s.name))
             .count();
 
+        let now_ms = crate::oauth::now_ms();
+        let active_tokens_count = {
+            let st = self.shared_tokens.lock().unwrap();
+            st.access_tokens.values().filter(|r| r.expires_at > now_ms).count()
+        };
+        let pending_approvals: Vec<Value> = {
+            let q = self.approvals.lock().unwrap();
+            q.iter()
+                .map(|(info, _)| {
+                    let rem_ms = (info.created_at_ms + info.timeout_ms - now_ms).max(0);
+                    json!({
+                        "id": info.id,
+                        "toolName": info.tool_name,
+                        "toolDesc": info.tool_desc,
+                        "summary": info.summary,
+                        "remainingSecs": (rem_ms + 999) / 1000,
+                    })
+                })
+                .collect()
+        };
+
         json!({
             "config": cfg,
             "credentials": self.credentials,
             "apiToken": self.api_token,
+            "activeTokensCount": active_tokens_count,
+            "pendingApprovals": pending_approvals,
             "mcpUrl": format!("{}/mcp", cfg.public_url.trim_end_matches('/')),
             "mcpRunning": mcp_running,
             "mcpStatusLabel": mcp_label,
@@ -621,8 +677,52 @@ pub fn run_app(data_dir: PathBuf) {
                             ctrl.push_state(&webview);
                         }
                         "regen_api_token" => {
-                            ctrl.api_token = ensure_api_token(&ctrl.data_dir, true);
+                            ctrl.api_token = ensure_api_token(&ctrl.data_dir, &ctrl.shared_tokens, true);
                             ctrl.set_toast("已重新生成直连 API Token（立即生效）", false);
+                            ctrl.push_state(&webview);
+                        }
+                        "revoke_all_tokens" => {
+                            {
+                                let mut st = ctrl.shared_tokens.lock().unwrap();
+                                st.access_tokens.clear();
+                                st.refresh_tokens.clear();
+                                let _ = save_token_store(&ctrl.data_dir, &st);
+                            }
+                            ctrl.api_token.clear();
+                            ctrl.push_log("[安全] 已一键吊销全部外部客户端授权 Token，远端连接已失效！");
+                            ctrl.set_toast("已吊销全部外部授权 Token", false);
+                            ctrl.push_state(&webview);
+                        }
+                        "approve_action" => {
+                            if let (Some(id), Some(allow)) = (msg.id, msg.allow) {
+                                let found = {
+                                    let mut q = ctrl.approvals.lock().unwrap();
+                                    if let Some(pos) = q.iter().position(|(info, _)| info.id == id) {
+                                        q.remove(pos)
+                                    } else {
+                                        None
+                                    }
+                                };
+                                if let Some((_info, tx)) = found {
+                                    let _ = tx.send(allow);
+                                }
+                            }
+                            ctrl.push_state(&webview);
+                        }
+                        "apply_recommended_safe" => {
+                            let mut cfg = ctrl.shared_cfg.read().unwrap().clone();
+                            cfg.relax_directory_limits = false;
+                            cfg.allow_hidden_files = false;
+                            cfg.approval_mode = "high_risk".to_string();
+                            for (name, _, cat) in ALL_TOOLS {
+                                if matches!(*cat, "终端" | "高危" | "系统") {
+                                    cfg.disabled_tools.insert((*name).to_string());
+                                } else {
+                                    cfg.disabled_tools.remove(*name);
+                                }
+                            }
+                            ctrl.persist_config(cfg);
+                            ctrl.set_toast("已切换为推荐安全模式（锁定目录 + 关闭终端/SSH）", false);
                             ctrl.push_state(&webview);
                         }
                         "refresh_skills" => {
@@ -756,6 +856,9 @@ pub fn run_app(data_dir: PathBuf) {
                         _ => {}
                     }
                 }
+            }
+            Event::UserEvent(AppEvent::ApprovalNeeded) => {
+                show_window(&window, &mut ctrl, &webview);
             }
             Event::UserEvent(AppEvent::Tick) => {
                 ctrl.check_timers_and_tray(tray.as_ref());
@@ -939,8 +1042,8 @@ fn make_tray_icon(dot_rgb: (u8, u8, u8)) -> Icon {
     Icon::from_rgba(rgba, size, size).expect("tray icon rgba")
 }
 
-fn ensure_api_token(data_dir: &PathBuf, regenerate: bool) -> String {
-    let mut store = crate::config::load_token_store(data_dir);
+fn ensure_api_token(data_dir: &PathBuf, shared_tokens: &Arc<Mutex<TokenStore>>, regenerate: bool) -> String {
+    let mut store = shared_tokens.lock().unwrap();
     let now = crate::oauth::now_ms();
     if regenerate {
         store.access_tokens.retain(|_, rec| rec.client_id != "direct_api_token");

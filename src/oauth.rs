@@ -1,6 +1,6 @@
 use crate::config::{
-    random_base64url, random_hex, save_registered_clients, save_token_store, Credentials,
-    RegisteredClient, TokenRecord, TokenStore,
+    random_base64url, random_hex, save_registered_clients, save_token_store, AppConfig,
+    Credentials, RegisteredClient, TokenRecord, TokenStore,
 };
 use axum::body::Bytes;
 use axum::extract::State;
@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use url::Url;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -48,10 +48,12 @@ pub struct OAuthState {
     pub data_dir: PathBuf,
     pub public_base_url: String,
     pub project_dir: String,
+    pub config: Arc<RwLock<AppConfig>>,
     pub credentials: Credentials,
     pub registered_clients: Mutex<HashMap<String, RegisteredClient>>,
-    pub token_store: Mutex<TokenStore>,
+    pub token_store: Arc<Mutex<TokenStore>>,
     pub auth_codes: Mutex<HashMap<String, AuthCodeEntry>>,
+    pub failed_login: Mutex<(u32, i64)>,
     pub log_fn: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -240,6 +242,14 @@ pub async fn authorization_server_metadata(State(st): State<Arc<OAuthState>>) ->
 }
 
 pub async fn register_client(State(st): State<Arc<OAuthState>>, body: Bytes) -> Response {
+    if st.config.read().unwrap().lock_new_authorizations {
+        st.log("[安全] 已拒绝新的客户端注册请求（已锁定新授权）");
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "registration_locked", "error_description": "Client registration is locked by desktop owner" })),
+        )
+            .into_response();
+    }
     let Ok(val) = serde_json::from_slice::<Value>(&body) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -313,6 +323,9 @@ pub async fn authorize_get(
     State(st): State<Arc<OAuthState>>,
     axum::extract::RawQuery(raw_q): axum::extract::RawQuery,
 ) -> Response {
+    if st.config.read().unwrap().lock_new_authorizations {
+        return (StatusCode::FORBIDDEN, "New OAuth authorizations are locked by desktop owner.").into_response();
+    }
     let params: HashMap<String, String> = url::form_urlencoded::parse(raw_q.unwrap_or_default().as_bytes())
         .into_owned()
         .collect();
@@ -376,6 +389,21 @@ pub async fn authorize_get(
 }
 
 pub async fn authorize_post(State(st): State<Arc<OAuthState>>, body: Bytes) -> Response {
+    if st.config.read().unwrap().lock_new_authorizations {
+        return (StatusCode::FORBIDDEN, "New OAuth authorizations are locked by desktop owner.").into_response();
+    }
+    {
+        let now = now_ms();
+        let locked_until = st.failed_login.lock().unwrap().1;
+        if locked_until > now {
+            let mins = ((locked_until - now) / 60_000).max(1);
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("连续密码错误次数过多，授权登录已临时锁定，请约 {mins} 分钟后再试。"),
+            )
+                .into_response();
+        }
+    }
     let params: HashMap<String, String> = url::form_urlencoded::parse(&body).into_owned().collect();
     let nonce = params.get("nonce").map(String::as_str).unwrap_or("");
     let password = params.get("password").map(String::as_str).unwrap_or("");
@@ -389,12 +417,31 @@ pub async fn authorize_post(State(st): State<Arc<OAuthState>>, body: Bytes) -> R
     };
 
     if !safe_equal(password, &st.credentials.login_password) {
-        st.log("OAuth 授权失败：LOGIN_PASSWORD 错误");
+        let locked_now = {
+            let mut fl = st.failed_login.lock().unwrap();
+            fl.0 += 1;
+            if fl.0 >= 5 {
+                fl.0 = 0;
+                fl.1 = now_ms() + 15 * 60 * 1000;
+                true
+            } else {
+                false
+            }
+        };
+        if locked_now {
+            st.log("[安全警报] 连续 5 次 LOGIN_PASSWORD 错误，已锁定 OAuth 登录 15 分钟！");
+        } else {
+            st.log("OAuth 授权失败：LOGIN_PASSWORD 错误");
+        }
         let html = render_login_html(
             nonce,
             &form.client_label,
             &st.project_dir,
-            "密码不正确，请核对主窗口中的 LOGIN_PASSWORD。",
+            if locked_now {
+                "密码错误次数过多，OAuth 登录已锁定 15 分钟。"
+            } else {
+                "密码不正确，请核对主窗口中的 LOGIN_PASSWORD。"
+            },
         );
         let mut resp = (StatusCode::UNAUTHORIZED, Html(html)).into_response();
         resp.headers_mut().insert(
@@ -405,6 +452,8 @@ pub async fn authorize_post(State(st): State<Arc<OAuthState>>, body: Bytes) -> R
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         return resp;
     }
+
+    *st.failed_login.lock().unwrap() = (0, 0);
 
     let code = random_base64url(24);
     {

@@ -66,7 +66,7 @@ impl FrpcManager {
         }
 
         let toml_content = format!(
-            "serverAddr = {:?}\nserverPort = {}\n\nauth.method = \"token\"\nauth.token = {:?}\n\n[[proxies]]\nname = {:?}\ntype = \"tcp\"\nlocalIP = \"127.0.0.1\"\nlocalPort = {}\nremotePort = {}\n",
+            "serverAddr = {:?}\nserverPort = {}\n\nauth.method = \"token\"\nauth.token = {:?}\ntransport.tls.enable = true\n\n[[proxies]]\nname = {:?}\ntype = \"tcp\"\nlocalIP = \"127.0.0.1\"\nlocalPort = {}\nremotePort = {}\ntransport.useEncryption = true\ntransport.useCompression = true\n",
             cfg.server_addr.trim(),
             cfg.server_port,
             cfg.auth_token,

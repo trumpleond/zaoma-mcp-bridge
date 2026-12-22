@@ -21,6 +21,10 @@
 - **实时终端 + Windows 多编码兼容**
   - 内置 **「实时终端」** 栏目：macOS/iTerm2 风格实时回显远端 AI 执行的每一条本地 Shell / 远程 SSH / 后台进程 / 构建质检命令与返回值，也支持直接在客户端输入命令测试。
   - 全面兼容中文 Windows 编码问题：PowerShell 自动以 UTF-16LE `-EncodedCommand` 注入 UTF-8 (`chcp 65001`、`PYTHONUTF8=1`)，并内置 `MultiByteToWideChar` 自动兜底解码 GBK / ANSI 输出，彻底告别中文路径或终端输出乱码。
+- **纵深安全加固（v1.3.0 重点强化）**
+  - **本地桌面弹窗审批（默认开启）**：触发 `run_shell_command`、`ssh_exec`、删改/重命名、Git Commit 等高危操作时，请求会先挂起并把桌面窗弹至前台显示具体命令与目标，点击「允许本次执行」后才放行（支持 3 档审批策略）。
+  - **登录防爆破 & 一键锁死新授权**：连续 5 次输入错误 `LOGIN_PASSWORD` 自动锁定 OAuth 登录 15 分钟；配对好 Gemini / Claude 后可打开「锁定新客户端授权与注册」，并支持「一键吊销全部外部授权」。
+  - **隧道加密 & 密钥隔离**：`frpc` 强制启用 `transport.tls.enable = true` 与 `transport.useEncryption = true` 全链路加密；即使放宽目录限制也始终拦截读写 `.ssh/` 私钥、`zaoma-mcp-data` 及技能 `config.json` 密钥文件，并拦截灾难性磁盘清零命令。
 - **分层安全开关 & 本地技能调度**
   - 支持 **25 个 MCP 工具** 逐个启用/禁用，并提供「全部开启 / 代码安全 / 仅只读」快捷预设。
   - 新增 **「本地技能」** 面板：自动扫描本机 `.gemini/config/skills`、`.agents/skills`、`.codex/skills` 中的 `SKILL.md`，支持一键开关任意技能，远端 AI 可通过 `list_local_skills` + `read_local_skill` 按需加载并结合终端执行（自动屏蔽读取 `config.json` 等密钥文件）。
@@ -107,7 +111,7 @@ Cloudflare DNS / CDN (mcp.yourdomain.com)
 
 ### 2. 本地客户端配置
 
-1. 前往 [Releases](../../releases) 下载 `zaoma-mcp-bridge-v1.1.0-windows-x86_64.zip` 并解压到独立目录（例如 `D:\soft\zaoma-mcp-bridge\`）：
+1. 前往 [Releases](../../releases) 下载 `zaoma-mcp-bridge-v1.3.0-windows-x86_64.zip` 并解压到独立目录（例如 `D:\soft\zaoma-mcp-bridge\`）：
    ```text
    D:\soft\zaoma-mcp-bridge\
    ├── zaoma-mcp-bridge.exe

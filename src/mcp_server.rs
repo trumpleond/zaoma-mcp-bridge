@@ -1,5 +1,5 @@
 use crate::config::{
-    load_or_create_credentials, load_registered_clients, load_token_store, AppConfig,
+    load_or_create_credentials, load_registered_clients, AppConfig, TokenStore,
 };
 use crate::oauth::{
     authorization_server_metadata, authorize_get, authorize_post, protected_resource_metadata,
@@ -7,7 +7,8 @@ use crate::oauth::{
 };
 use crate::sandbox::validate_project_directory;
 use crate::tools::{
-    handle_download, handle_preview, handle_upload_get, handle_upload_post, ToolEngine,
+    handle_download, handle_preview, handle_upload_get, handle_upload_post, PendingApprovalQueue,
+    ToolEngine,
 };
 use axum::body::Bytes;
 use axum::extract::State;
@@ -66,7 +67,15 @@ impl McpServerController {
         *self.status.lock().unwrap() = McpStatus::Stopped;
     }
 
-    pub fn start(&self, data_dir: PathBuf, shared_cfg: Arc<RwLock<AppConfig>>, term_fn: Arc<dyn Fn(&str) + Send + Sync>) -> Result<(), String> {
+    pub fn start(
+        &self,
+        data_dir: PathBuf,
+        shared_cfg: Arc<RwLock<AppConfig>>,
+        token_store: Arc<Mutex<TokenStore>>,
+        approvals: PendingApprovalQueue,
+        term_fn: Arc<dyn Fn(&str) + Send + Sync>,
+        approval_notify_fn: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), String> {
         self.stop();
         let cfg = shared_cfg.read().unwrap().clone();
         let root_canon = validate_project_directory(&cfg.project_dir, &data_dir, cfg.relax_directory_limits)?;
@@ -77,16 +86,17 @@ impl McpServerController {
 
         let credentials = load_or_create_credentials(&data_dir);
         let reg_clients = load_registered_clients(&data_dir);
-        let token_store = load_token_store(&data_dir);
 
         let oauth = Arc::new(OAuthState {
             data_dir: data_dir.clone(),
             public_base_url: public_base_url.clone(),
             project_dir: root_canon.to_string_lossy().to_string(),
+            config: Arc::clone(&shared_cfg),
             credentials,
             registered_clients: Mutex::new(reg_clients),
-            token_store: Mutex::new(token_store),
+            token_store,
             auth_codes: Mutex::new(Default::default()),
+            failed_login: Mutex::new((0, 0)),
             log_fn: Arc::clone(&self.log_fn),
         });
 
@@ -94,8 +104,10 @@ impl McpServerController {
             root_canon.clone(),
             public_base_url.clone(),
             Arc::clone(&shared_cfg),
+            approvals,
             Arc::clone(&self.log_fn),
             term_fn,
+            approval_notify_fn,
         ));
 
         let combined = Arc::new(CombinedState { oauth: Arc::clone(&oauth), tools: Arc::clone(&tools) });
@@ -223,19 +235,31 @@ async fn mcp_post(
     };
 
     if let Some(arr) = msg.as_array() {
-        let mut responses = Vec::new();
-        for item in arr {
-            if let Some(resp) = handle_jsonrpc_message(&st.tools, item) {
-                responses.push(resp);
+        let tools = Arc::clone(&st.tools);
+        let arr_owned = arr.clone();
+        let responses = tokio::task::spawn_blocking(move || {
+            let mut out = Vec::new();
+            for item in &arr_owned {
+                if let Some(resp) = handle_jsonrpc_message(&tools, item) {
+                    out.push(resp);
+                }
             }
-        }
+            out
+        })
+        .await
+        .unwrap_or_default();
         if responses.is_empty() {
             return StatusCode::ACCEPTED.into_response();
         }
         return Json(Value::Array(responses)).into_response();
     }
 
-    match handle_jsonrpc_message(&st.tools, &msg) {
+    let tools = Arc::clone(&st.tools);
+    let resp_opt = tokio::task::spawn_blocking(move || handle_jsonrpc_message(&tools, &msg))
+        .await
+        .ok()
+        .flatten();
+    match resp_opt {
         Some(resp) => Json(resp).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
     }
@@ -306,14 +330,19 @@ mod tests {
         fs::create_dir_all(&proj).unwrap();
         fs::write(proj.join("dy.py"), "print('a')\r\n").unwrap();
 
-        let cfg = Arc::new(RwLock::new(AppConfig::default()));
+        let mut base_cfg = AppConfig::default();
+        base_cfg.approval_mode = "off".to_string();
+        let cfg = Arc::new(RwLock::new(base_cfg));
         let logger: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|_| {});
+        let noop: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let engine = ToolEngine::new(
             crate::sandbox::strip_win_prefix(&fs::canonicalize(&proj).unwrap()),
             "https://mcp.example.com".into(),
             cfg.clone(),
+            Arc::new(Mutex::new(Default::default())),
             logger.clone(),
             logger,
+            noop,
         );
         let list = engine.list_tool_definitions();
         assert_eq!(list.len(), 25);

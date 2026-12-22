@@ -512,6 +512,43 @@
   }
 
   .hidden { display: none !important; }
+
+  /* Security Approval Modal */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.56);
+    backdrop-filter: blur(4px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 9999;
+    padding: 20px;
+  }
+  .modal-card {
+    width: 100%;
+    max-width: 500px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 20px 22px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+  }
+  .modal-pre {
+    background: #0f172a;
+    color: #e2e8f0;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.5;
+    padding: 12px 13px;
+    border-radius: 11px;
+    margin: 12px 0 16px;
+    max-height: 220px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-all;
+    user-select: text;
+  }
 </style>
 </head>
 <body>
@@ -751,6 +788,38 @@
         <div class="card">
           <div class="ios-row">
             <div>
+              <div class="setting-title">桌面安全审批拦截模式（推荐开启）</div>
+              <div class="setting-desc">执行 SSH、终端、删改文件等敏感动作时，由本地桌面弹出确认卡片点击允许后才执行</div>
+            </div>
+            <select id="f-approval-mode" class="input" style="width:210px;flex-shrink:0" onchange="saveApprovalMode()">
+              <option value="high_risk">高危 / 终端 / SSH 每次审批</option>
+              <option value="all_writes">所有写入 + 高危均需审批</option>
+              <option value="off">关闭桌面审批（自动直通）</option>
+            </select>
+          </div>
+          <div class="ios-row">
+            <div>
+              <div class="setting-title">锁定新客户端授权与注册</div>
+              <div class="setting-desc">配对好你的 Gemini / Claude 后开启，将彻底拒绝任何新 OAuth 登录或注册</div>
+            </div>
+            <div id="sw-lock-auth" class="switch" onclick="toggleBool('lock_auth')"></div>
+          </div>
+          <div class="ios-row">
+            <div>
+              <div class="setting-title">兼容模式：隐藏破坏性操作标注</div>
+              <div class="setting-desc">关闭 MCP destructiveHint 标记以减少 Gemini 网页端重复确认（请配合桌面审批使用）</div>
+            </div>
+            <div id="sw-no-destr" class="switch" onclick="toggleBool('no_destr')"></div>
+          </div>
+          <div class="ios-row">
+            <div>
+              <div class="setting-title">外部授权会话管理（当前有效 Token: <span id="active-tok-cnt">0</span>）</div>
+              <div class="setting-desc">怀疑泄露或不需要远程连接时，立即吊销全部网页与 API Token</div>
+            </div>
+            <button class="btn btn-danger-soft btn-sm" style="flex-shrink:0" onclick="sendAction('revoke_all_tokens')">一键吊销全部授权</button>
+          </div>
+          <div class="ios-row">
+            <div>
               <div class="setting-title">关闭窗口时最小化到系统托盘</div>
               <div class="setting-desc">点右上角 × 不退出程序，点击托盘图标可随时呼出</div>
             </div>
@@ -798,7 +867,8 @@
               <button class="seg-btn" onclick="setToolFilter('高危', this)">高危</button>
               <button class="seg-btn" onclick="setToolFilter('互通', this)">互通</button>
             </div>
-            <div style="display:flex;gap:6px;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn btn-soft btn-sm" onclick="sendAction('apply_recommended_safe')">推荐安全</button>
               <button class="btn btn-ghost btn-sm" onclick="sendAction('set_tools_preset', {preset:'all'})">全部开启</button>
               <button class="btn btn-ghost btn-sm" onclick="sendAction('set_tools_preset', {preset:'safe'})">代码安全</button>
               <button class="btn btn-ghost btn-sm" onclick="sendAction('set_tools_preset', {preset:'readonly'})">仅只读</button>
@@ -884,6 +954,23 @@
       </section>
     </div>
   </main>
+
+  <!-- Security Approval Modal -->
+  <div id="approval-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+        <span class="pill pill-danger">本地安全审批请求</span>
+        <span id="apr-timer" style="font-size:12px;color:var(--text-secondary);font-family:var(--font-mono)">剩余 120s</span>
+      </div>
+      <div id="apr-title" style="font-size:16px;font-weight:700;margin-top:10px;color:var(--text-primary)"></div>
+      <div id="apr-tool" style="font-size:12px;color:var(--text-secondary);font-family:var(--font-mono);margin-top:2px"></div>
+      <pre id="apr-summary" class="modal-pre"></pre>
+      <div style="display:flex;gap:10px;justify-content:flex-end;">
+        <button class="btn btn-danger-soft" style="flex:1" onclick="respondApproval(false)">拒绝拦截</button>
+        <button class="btn btn-primary" style="flex:1" onclick="respondApproval(true)">允许本次执行</button>
+      </div>
+    </div>
+  </div>
 
 <script>
 let state = null;
@@ -994,7 +1081,22 @@ function toggleBool(key) {
   if (key === 'allow_root') cfg.allow_all_non_hidden_text_files = !cfg.allow_all_non_hidden_text_files;
   if (key === 'relax_dir') cfg.relax_directory_limits = !cfg.relax_directory_limits;
   if (key === 'allow_hidden') cfg.allow_hidden_files = !cfg.allow_hidden_files;
+  if (key === 'lock_auth') cfg.lock_new_authorizations = !cfg.lock_new_authorizations;
+  if (key === 'no_destr') cfg.disable_destructive_annotations = !cfg.disable_destructive_annotations;
   sendAction('save_config', { config: cfg });
+}
+
+function saveApprovalMode() {
+  if (!state) return;
+  const cfg = structuredClone(state.config);
+  cfg.approval_mode = document.getElementById('f-approval-mode').value;
+  sendAction('save_config', { config: cfg });
+}
+
+function respondApproval(allow) {
+  if (!state || !state.pendingApprovals || !state.pendingApprovals.length) return;
+  const item = state.pendingApprovals[0];
+  sendAction('approve_action', { id: item.id, allow });
 }
 
 function saveAutoStop() {
@@ -1202,6 +1304,27 @@ window.__onRustState = function(next) {
   document.getElementById('sw-allow-root').classList.toggle('on', state.config.allow_all_non_hidden_text_files);
   document.getElementById('sw-relax-dir').classList.toggle('on', !!state.config.relax_directory_limits);
   document.getElementById('sw-allow-hidden').classList.toggle('on', !!state.config.allow_hidden_files);
+  document.getElementById('sw-lock-auth').classList.toggle('on', !!state.config.lock_new_authorizations);
+  document.getElementById('sw-no-destr').classList.toggle('on', !!state.config.disable_destructive_annotations);
+  const aprSel = document.getElementById('f-approval-mode');
+  if (document.activeElement !== aprSel) {
+    aprSel.value = state.config.approval_mode || 'high_risk';
+  }
+  document.getElementById('active-tok-cnt').textContent = state.activeTokensCount ?? 0;
+
+  // Approval modal
+  const aprList = state.pendingApprovals || [];
+  const aprModal = document.getElementById('approval-modal');
+  if (aprList.length > 0) {
+    const first = aprList[0];
+    document.getElementById('apr-title').textContent = first.toolDesc + (aprList.length > 1 ? ` (还有 ${aprList.length - 1} 条待审)` : '');
+    document.getElementById('apr-tool').textContent = `工具: ${first.toolName}`;
+    document.getElementById('apr-summary').textContent = first.summary;
+    document.getElementById('apr-timer').textContent = `剩余 ${first.remainingSecs}s`;
+    aprModal.classList.remove('hidden');
+  } else {
+    aprModal.classList.add('hidden');
+  }
   if (document.activeElement !== document.getElementById('f-auto-stop')) {
     document.getElementById('f-auto-stop').value = state.config.auto_stop_minutes;
   }
